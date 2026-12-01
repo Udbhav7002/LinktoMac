@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -26,8 +27,9 @@ jobs:
           ./build_mac_app.sh
 
       - name: Upload Release Asset
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/LinkToMac.dmg
+          files: allcode/LinkToMac-macOS/build/LinkToMac.dmg
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
