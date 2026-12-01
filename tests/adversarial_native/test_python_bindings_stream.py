@@ -51,6 +51,11 @@ def test_attributes():
     print("  [PASS] mirror_core class and methods verified.")
 
 def test_connect_mode_streaming():
+    # This path creates a real SDL/Metal window; dummy SDL cannot satisfy it.
+    # Keep protocol tests headless-friendly and require an explicit GUI opt-in.
+    if os.environ.get("LINKTOMAC_GUI_TESTS") != "1":
+        import pytest
+        pytest.skip("SDL/Metal renderer test requires a window server (set LINKTOMAC_GUI_TESTS=1)")
     print("[TEST 2] Testing connect-mode streaming lifecycle with simulated server...")
     server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

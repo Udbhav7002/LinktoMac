@@ -13,10 +13,12 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.Display
@@ -54,6 +56,8 @@ class MirrorService : Service() {
 
     private var nsdManager: NsdManager? = null
     private var nsdRegistrationListener: NsdManager.RegistrationListener? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -61,7 +65,39 @@ class MirrorService : Service() {
         projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
         createNotificationChannel()
         ApprovedClientsStore.init(this)
+        acquireKeepAwakeLocks()
         registerNsdBroadcast()
+    }
+
+    // Holds a partial WakeLock + high-perf WifiLock for the lifetime of the
+    // service so streaming survives Doze mode and screen-off without the CPU
+    // or Wi-Fi radio being throttled.
+    private fun acquireKeepAwakeLocks() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "linktomac:mirror")?.also {
+                it.setReferenceCounted(false)
+                it.acquire()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to acquire wake lock", e)
+        }
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            wifiLock = wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "linktomac:mirror")?.also {
+                it.setReferenceCounted(false)
+                it.acquire()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to acquire wifi lock", e)
+        }
+    }
+
+    private fun releaseKeepAwakeLocks() {
+        try { wakeLock?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}
+        wakeLock = null
+        try { wifiLock?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}
+        wifiLock = null
     }
 
     private fun registerNsdBroadcast() {
@@ -106,6 +142,7 @@ class MirrorService : Service() {
 
         val remoteHost = intent?.getStringExtra(EXTRA_REMOTE_HOST)
         val remotePort = intent?.getIntExtra(EXTRA_REMOTE_PORT, 0) ?: 0
+        val remoteToken = intent?.getStringExtra(EXTRA_REMOTE_TOKEN)
 
         val notification = createNotification()
         val hasProjectionIntent = intent != null && intent.hasExtra(EXTRA_RESULT_CODE)
@@ -128,7 +165,7 @@ class MirrorService : Service() {
         // If already streaming with MediaProjection, dynamically switch transport mode if requested
         if (isStreamingActive && encoder != null && (mediaProjection != null || !hasProjectionIntent)) {
             if (!remoteHost.isNullOrBlank() && remotePort > 0) {
-                switchToRemote(remoteHost, remotePort)
+                switchToRemote(remoteHost, remotePort, remoteToken)
             }
             return START_STICKY
         }
@@ -154,11 +191,11 @@ class MirrorService : Service() {
         isUsingMediaProjection = (projection != null)
         captureModeListener?.invoke(isUsingMediaProjection)
 
-        startEncoderAndServer(projection, remoteHost, remotePort)
+        startEncoderAndServer(projection, remoteHost, remotePort, remoteToken)
         return START_STICKY
     }
 
-    private fun startEncoderAndServer(projection: MediaProjection?, remoteHost: String?, remotePort: Int) {
+    private fun startEncoderAndServer(projection: MediaProjection?, remoteHost: String?, remotePort: Int, remoteToken: String? = null) {
         val dims = DisplayMetricsHelper.queryDisplayDimensions(this)
         currentStreamWidth = dims.streamWidth
         currentStreamHeight = dims.streamHeight
@@ -201,7 +238,7 @@ class MirrorService : Service() {
         }
 
         networkThread?.stopServer()
-        networkThread = NetworkThread(remoteHost, remotePort).also {
+        networkThread = NetworkThread(remoteHost, remotePort, remoteToken).also {
             it.start()
         }
     }
@@ -264,10 +301,10 @@ class MirrorService : Service() {
         networkThread?.dropLocalClient()
     }
 
-    fun switchToRemote(host: String, port: Int) {
+    fun switchToRemote(host: String, port: Int, token: String? = null) {
         Log.i(TAG, "Switching stream to remote relay: $host:$port")
         networkThread?.stopServer()
-        networkThread = NetworkThread(host, port).also { it.start() }
+        networkThread = NetworkThread(host, port, token).also { it.start() }
     }
 
     fun switchToLocal() {
@@ -340,6 +377,7 @@ class MirrorService : Service() {
             instance = null
         }
         stopEncoderAndNetwork()
+        releaseKeepAwakeLocks()
 
         unregisterNsdBroadcast()
         displayListener?.let {
@@ -359,7 +397,8 @@ class MirrorService : Service() {
 
     private inner class NetworkThread(
         private val remoteHost: String?,
-        private val remotePort: Int
+        private val remotePort: Int,
+        private val remoteToken: String? = null
     ) : Thread("MirrorServerNetworkThread") {
         private var serverSocket: ServerSocket? = null
         private var clientSocket: Socket? = null
@@ -374,6 +413,27 @@ class MirrorService : Service() {
                 runClientMode(remoteHost, remotePort)
             } else {
                 runServerMode()
+            }
+        }
+
+        /**
+         * Remote-relay auth: the Mac's mirror_client in listen mode reads exactly
+         * 36 bytes of token BEFORE the video handshake (verify_peer_token). We pad
+         * or truncate the session token to exactly 36 bytes so the constant-time
+         * compare succeeds. Skipped for local connections (no token published).
+         */
+        private fun sendAuthToken(stream: OutputStream): Boolean {
+            val token = remoteToken?.takeIf { it.isNotBlank() } ?: return true
+            val bytes = ByteArray(36)
+            val src = token.toByteArray(Charsets.US_ASCII)
+            System.arraycopy(src, 0, bytes, 0, minOf(src.size, 36))
+            return try {
+                stream.write(bytes)
+                stream.flush()
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to send relay auth token", e)
+                false
             }
         }
 
@@ -425,6 +485,11 @@ class MirrorService : Service() {
                     val macName = "Mac (Remote)"
                     connectedMacName = macName
 
+                    // Relay auth FIRST: mirror_client listen mode consumes exactly
+                    // 36 token bytes before reading the video handshake.
+                    if (!sendAuthToken(client.getOutputStream())) {
+                        throw IOException("Failed to send relay auth token")
+                    }
                     if (!sendHandshakeAndHeader()) {
                         throw IOException("Failed to send handshake")
                     }
@@ -743,6 +808,7 @@ class MirrorService : Service() {
         const val EXTRA_RESULT_DATA = "extra_result_data"
         const val EXTRA_REMOTE_HOST = "extra_remote_host"
         const val EXTRA_REMOTE_PORT = "extra_remote_port"
+        const val EXTRA_REMOTE_TOKEN = "extra_remote_token"
         const val ACTION_START = "com.linktomac.app.ACTION_START"
         const val ACTION_STOP = "com.linktomac.app.ACTION_STOP"
         private const val CHANNEL_ID = "linktomac_stream_channel"
@@ -752,13 +818,15 @@ class MirrorService : Service() {
         fun startWithoutProjection(
             context: Context,
             remoteHost: String? = null,
-            remotePort: Int = 0
+            remotePort: Int = 0,
+            remoteToken: String? = null
         ) {
             val intent = Intent(context, MirrorService::class.java).apply {
                 action = ACTION_START
                 if (!remoteHost.isNullOrBlank() && remotePort > 0) {
                     putExtra(EXTRA_REMOTE_HOST, remoteHost)
                     putExtra(EXTRA_REMOTE_PORT, remotePort)
+                    putExtra(EXTRA_REMOTE_TOKEN, remoteToken)
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -773,7 +841,8 @@ class MirrorService : Service() {
             resultCode: Int,
             data: Intent,
             remoteHost: String? = null,
-            remotePort: Int = 0
+            remotePort: Int = 0,
+            remoteToken: String? = null
         ) {
             val intent = Intent(context, MirrorService::class.java).apply {
                 action = ACTION_START
@@ -782,6 +851,7 @@ class MirrorService : Service() {
                 if (!remoteHost.isNullOrBlank() && remotePort > 0) {
                     putExtra(EXTRA_REMOTE_HOST, remoteHost)
                     putExtra(EXTRA_REMOTE_PORT, remotePort)
+                    putExtra(EXTRA_REMOTE_TOKEN, remoteToken)
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

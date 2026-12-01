@@ -1,233 +1,220 @@
 import SwiftUI
 
-// MARK: - Messages (SMS + contacts) workspace
 struct MessagesWorkspaceView: View {
-    @ObservedObject var conn = ConnectionManager.shared
+    @ObservedObject private var conn = ConnectionManager.shared
     @LocalState private var selectedThreadId: String?
-    @LocalState private var draftMessage: String = ""
-    @LocalState private var newRecipientNumber: String = ""
+    @LocalState private var draft = ""
+    @LocalState private var recipient = ""
+    @LocalState private var composerAddress: String?
 
     var body: some View {
         HSplitView {
-            threadListPane
-            conversationPane
+            threadList
+                .frame(minWidth: 240, idealWidth: 280, maxWidth: 330)
+            conversation
+                .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(LinkTheme.canvas)
+        .onChange(of: conn.lastFailedSms) { failed in
+            guard let failed else { return }
+            if failed.address == composerAddress || failed.address == selectedThreadId {
+                draft = failed.body
+            }
+            conn.lastFailedSms = nil
+        }
     }
 
-    // MARK: Left — threads
-    private var threadListPane: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: LS.s) {
-                Text("Messages")
-                    .font(.headline)
-                    .foregroundStyle(LinkTheme.textPrimary)
+    private var threadList: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Messages").font(.title2.bold())
                 Spacer()
-                Button {
-                    conn.requestSmsAndContacts()
-                } label: {
+                Button(action: { conn.requestSmsAndContacts() }) {
                     Image(systemName: "arrow.clockwise")
                 }
-                .buttonStyle(.icon)
-                .help("Sync SMS & contacts from Android")
+                .buttonStyle(.borderless)
+                .disabled(!conn.isConnected)
+                .accessibilityLabel("Refresh messages")
             }
-            .padding(.horizontal, LS.m)
-            .padding(.top, LS.m)
-            .padding(.bottom, LS.s)
+            .padding(LS.l)
 
             HStack(spacing: LS.s) {
-                TextField("Dial or new SMS number", text: $newRecipientNumber)
-                    .textFieldStyle(LinkTextFieldStyle())
-                Button {
-                    let trimmed = newRecipientNumber.trimmingCharacters(in: .whitespaces)
-                    guard !trimmed.isEmpty else { return }
-                    if !conn.smsThreads.contains(where: { $0.address == trimmed }) {
-                        conn.smsThreads.insert(SmsThreadItem(
-                            id: trimmed,
-                            contactName: trimmed,
-                            address: trimmed,
-                            lastMessage: "New conversation",
-                            timestamp: Int64(Date().timeIntervalSince1970 * 1000),
-                            messages: []
-                        ), at: 0)
-                    }
-                    selectedThreadId = trimmed
-                    newRecipientNumber = ""
-                } label: {
-                    Text("Chat")
-                }
-                .buttonStyle(.quiet)
-                Button {
-                    let trimmed = newRecipientNumber.trimmingCharacters(in: .whitespaces)
-                    if !trimmed.isEmpty { conn.dialPhoneNumber(trimmed) }
-                } label: {
-                    Image(systemName: "phone")
-                }
-                .buttonStyle(.icon)
-                .help("Dial this number on your Android phone")
+                TextField("Phone number", text: $recipient)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(startConversation)
+                Button("New chat", action: startConversation)
+                    .disabled(recipient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.horizontal, LS.m)
-            .padding(.bottom, LS.s)
+            .padding(.bottom, LS.m)
 
-            List(conn.smsThreads, selection: $selectedThreadId) { thread in
-                ThreadRow(thread: thread)
+            Divider()
+            if conn.smsThreads.isEmpty {
+                EmptyStateView(
+                    icon: "message",
+                    title: "No conversations",
+                    message: conn.isConnected ? "Refresh to sync SMS threads from your phone, or start a new chat." : "Connect your phone to sync conversations."
+                )
+            } else {
+                List(conn.smsThreads, selection: $selectedThreadId) { thread in
+                    HStack(spacing: LS.m) {
+                        AvatarView(name: thread.contactName)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(thread.contactName).font(.headline).lineLimit(1)
+                                Spacer()
+                                Text(thread.timestamp.dateFromMilliseconds.relativeShort)
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Text(thread.lastMessage).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    .padding(.vertical, LS.xs)
                     .tag(thread.id)
+                    .contextMenu {
+                        Button("Call on phone") { conn.dialPhoneNumber(thread.address) }
+                            .disabled(!conn.isConnected)
+                    }
+                }
+                .listStyle(.inset)
             }
-            .listStyle(.plain)
         }
-        .frame(minWidth: 250, maxWidth: 320)
     }
 
-    // MARK: Right — conversation
-    private var conversationPane: some View {
+    private var conversation: some View {
         VStack(spacing: 0) {
-            if let threadId = selectedThreadId,
-               let thread = conn.smsThreads.first(where: { $0.id == threadId }) {
-                conversationHeader(thread)
-                messageList(thread)
-                replyBar(thread)
+            if let thread = currentThread {
+                conversationHeader(thread.contactName, address: thread.address)
+                messageList(thread.messages)
+                composer(for: thread.address)
+            } else if let address = composerAddress {
+                conversationHeader("New conversation", address: address)
+                Spacer()
+                Text("Send the first message to start this conversation.")
+                    .foregroundStyle(.secondary)
+                Spacer()
+                composer(for: address)
             } else {
                 EmptyStateView(
                     icon: "message",
-                    title: "No conversation selected",
-                    message: "Pick a thread on the left, or start a new SMS with a phone number."
+                    title: "Select a conversation",
+                    message: "Choose a thread or enter a phone number to start a new message."
                 )
             }
         }
-        .background(LinkTheme.canvas)
     }
 
-    private func conversationHeader(_ thread: SmsThreadItem) -> some View {
+    private var currentThread: SmsThreadItem? {
+        guard let selectedThreadId else { return nil }
+        return conn.smsThreads.first { $0.id == selectedThreadId || $0.address == selectedThreadId }
+    }
+
+    private func conversationHeader(_ name: String, address: String) -> some View {
         HStack(spacing: LS.m) {
-            AvatarView(name: thread.contactName, size: 34)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(thread.contactName)
-                    .font(.headline)
-                    .foregroundStyle(LinkTheme.textPrimary)
-                    .lineLimit(1)
-                Text(thread.address)
-                    .font(.caption)
-                    .foregroundStyle(LinkTheme.textSecondary)
+            AvatarView(name: name, size: 38)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.headline)
+                Text(address).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Button {
-                conn.dialPhoneNumber(thread.address)
-            } label: {
-                Label("Call on phone", systemImage: "phone")
-            }
-            .buttonStyle(.quiet)
+            Button("Call on phone") { conn.dialPhoneNumber(address) }
+                .buttonStyle(.bordered)
+                .disabled(!conn.isConnected)
         }
-        .padding(.horizontal, LS.l)
-        .padding(.vertical, LS.m)
+        .padding(LS.l)
         .background(LinkTheme.surface)
-        .overlay(alignment: .bottom) { HairlineDivider() }
+        .overlay(alignment: .bottom) { Divider() }
     }
 
-    private func messageList(_ thread: SmsThreadItem) -> some View {
+    private func messageList(_ messages: [SmsMessageItem]) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: LS.s) {
-                ForEach(thread.messages) { msg in
-                    ChatBubble(message: msg)
+            LazyVStack(spacing: LS.s) {
+                ForEach(messages) { message in
+                    MessageBubble(message: message)
                 }
             }
-            .padding(.horizontal, LS.l)
-            .padding(.vertical, LS.l)
+            .padding(LS.l)
         }
     }
 
-    private func replyBar(_ thread: SmsThreadItem) -> some View {
+    private func composer(for address: String) -> some View {
         HStack(spacing: LS.s) {
-            TextField("Reply via Android SMS", text: $draftMessage)
-                .textFieldStyle(LinkTextFieldStyle())
-                .onSubmit { sendCurrentDraft(to: thread.address) }
-            Button {
-                sendCurrentDraft(to: thread.address)
-            } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 20))
-            }
-            .buttonStyle(.icon)
-            .disabled(draftMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .help("Send SMS via Android")
+            TextField("Message", text: $draft, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(1...4)
+                .onSubmit { send(to: address) }
+            Button("Send") { send(to: address) }
+                .buttonStyle(.borderedProminent)
+                .disabled(!conn.isConnected || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .padding(.horizontal, LS.l)
-        .padding(.vertical, LS.m)
+        .padding(LS.l)
         .background(LinkTheme.surface)
-        .overlay(alignment: .top) { HairlineDivider() }
+        .overlay(alignment: .top) { Divider() }
     }
 
-    private func sendCurrentDraft(to address: String) {
-        let text = draftMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        conn.sendSms(address: address, body: text)
-        draftMessage = ""
-    }
-}
-
-// MARK: - Thread row with muted initials avatar
-struct ThreadRow: View {
-    let thread: SmsThreadItem
-
-    var body: some View {
-        HStack(spacing: 10) {
-            AvatarView(name: thread.contactName, size: 30)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(thread.contactName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(LinkTheme.textPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(timestamp)
-                        .font(.caption2)
-                        .foregroundStyle(LinkTheme.textTertiary)
-                }
-                Text(thread.lastMessage)
-                    .font(.caption)
-                    .foregroundStyle(LinkTheme.textSecondary)
-                    .lineLimit(1)
-            }
+    private func startConversation() {
+        let address = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty else { return }
+        if let existing = conn.smsThreads.first(where: { $0.address == address }) {
+            selectedThreadId = existing.id
+            composerAddress = nil
+        } else {
+            selectedThreadId = nil
+            composerAddress = address
         }
-        .padding(.vertical, 4)
+        recipient = ""
     }
 
-    private var timestamp: String {
-        Date(timeIntervalSince1970: Double(thread.timestamp) / 1000)
-            .formatted(.relative(presentation: .named))
+    private func send(to address: String) {
+        let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty, conn.isConnected else { return }
+        conn.sendSms(address: address, body: body)
+        selectedThreadId = address
+        composerAddress = nil
+        draft = ""
     }
 }
 
-// MARK: - Matte chat bubble: incoming surfaceAlt / outgoing solid accent
-struct ChatBubble: View {
+private struct MessageBubble: View {
     let message: SmsMessageItem
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: LS.s) {
-            if !message.isIncoming { Spacer(minLength: 48) }
-            VStack(alignment: message.isIncoming ? .leading : .trailing, spacing: 2) {
+        HStack {
+            if !message.isIncoming { Spacer(minLength: 40) }
+            VStack(alignment: message.isIncoming ? .leading : .trailing, spacing: 3) {
                 Text(message.body)
-                    .font(.subheadline)
-                    .foregroundStyle(message.isIncoming
-                                     ? LinkTheme.textPrimary
-                                     : Color.white)
-                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(message.isIncoming
-                                ? LinkTheme.surfaceAlt
-                                : LinkTheme.accent)
-                    .clipShape(RoundedRectangle(cornerRadius: LR.card))
-                Text(timestamp)
+                    .background(message.isIncoming ? LinkTheme.surfaceAlt : Color.accentColor)
+                    .foregroundStyle(message.isIncoming ? Color.primary : Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .textSelection(.enabled)
+                Text(deliveryLabel)
                     .font(.caption2)
-                    .foregroundStyle(LinkTheme.textTertiary)
+                    .foregroundStyle(message.deliveryState == "failed" ? LinkTheme.danger : Color.secondary)
             }
-            if message.isIncoming { Spacer(minLength: 48) }
+            if message.isIncoming { Spacer(minLength: 40) }
         }
-        .accessibilityElement(children: .combine)
     }
 
-    private var timestamp: String {
-        Date(timeIntervalSince1970: Double(message.date) / 1000)
-            .formatted(date: .omitted, time: .shortened)
+    private var deliveryLabel: String {
+        if message.isIncoming { return message.date.dateFromMilliseconds.shortTime }
+        switch message.deliveryState {
+        case "pending": return "Sending…"
+        case "failed": return "Failed to send"
+        default: return message.date.dateFromMilliseconds.shortTime
+        }
+    }
+}
+
+private extension Int64 {
+    var dateFromMilliseconds: Date { Date(timeIntervalSince1970: Double(self) / 1000) }
+}
+
+private extension Date {
+    var shortTime: String { formatted(date: .omitted, time: .shortened) }
+    var relativeShort: String {
+        if Calendar.current.isDateInToday(self) { return shortTime }
+        return formatted(date: .abbreviated, time: .omitted)
     }
 }

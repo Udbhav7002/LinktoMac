@@ -61,6 +61,7 @@ class CloudSessionSyncTest {
 
         assertTrue("Connection trigger must occur within 2 seconds", latch.await(2, TimeUnit.SECONDS))
         assertEquals("a.pinggy.io", connectedHost)
+        assertEquals(44321, videoPort)
         assertEquals(54921, connectedPort)
         assertEquals("0123456789abcdef0123456789abcdef0123", connectedToken)
     }

@@ -214,52 +214,64 @@ class TestResolveMirrorClientPathAdversarial(unittest.TestCase):
 
 
 class TestPackagingArtifactsAdversarial(unittest.TestCase):
-    """Empirical verification of packaged LinktoMac.app and LinktoMac.dmg."""
+    """Empirical verification of the SHIPPED Mac artifacts.
 
-    APP_PATH = REPO_ROOT / "dist" / "LinktoMac.app"
-    DMG_PATH = REPO_ROOT / "dist" / "LinktoMac.dmg"
+    The released macOS app is the native SwiftUI bundle built by
+    allcode/LinkToMac-macOS/build_mac_app.sh (published as LinkToMac.dmg by
+    .github/workflows/build-mac.yml). These tests validate that bundle.
+    They are skipped on fresh clones until the app is built.
+    """
+
+    APP_PATH = REPO_ROOT / "allcode" / "LinkToMac-macOS" / "build" / "LinkToMac.app"
+    DMG_PATH = REPO_ROOT / "dist" / "LinkToMac.dmg"
+
+    def _require_app_built(self):
+        if not self.APP_PATH.is_dir():
+            self.skipTest(
+                "Swift app bundle not built yet — run: cd allcode/LinkToMac-macOS && ./build_mac_app.sh"
+            )
 
     def test_app_bundle_structure(self):
-        """LinktoMac.app must contain required binaries and frameworks."""
-        self.assertTrue(self.APP_PATH.is_dir(), f"{self.APP_PATH} does not exist")
-        
-        macos_bin = self.APP_PATH / "Contents" / "MacOS" / "mirror_client"
-        frameworks_bin = self.APP_PATH / "Contents" / "Frameworks" / "mirror_client"
-        
-        self.assertTrue(macos_bin.is_file(), f"Missing {macos_bin}")
-        self.assertTrue(os.access(macos_bin, os.X_OK), f"{macos_bin} is not executable")
-        
-        self.assertTrue(frameworks_bin.is_file(), f"Missing {frameworks_bin}")
-        self.assertTrue(os.access(frameworks_bin, os.X_OK), f"{frameworks_bin} is not executable")
+        """LinkToMac.app must contain the executable, Info.plist, icon, and bundled adb."""
+        self._require_app_built()
 
-        # Main executable
-        main_bin = self.APP_PATH / "Contents" / "MacOS" / "LinktoMac"
+        main_bin = self.APP_PATH / "Contents" / "MacOS" / "LinkToMac"
         self.assertTrue(main_bin.is_file(), f"Missing {main_bin}")
         self.assertTrue(os.access(main_bin, os.X_OK), f"{main_bin} is not executable")
 
-        # SDL2 dynamic library
-        sdl2_frameworks = self.APP_PATH / "Contents" / "Frameworks" / "libSDL2-2.0.0.dylib"
-        sdl2_macos = self.APP_PATH / "Contents" / "MacOS" / "libSDL2-2.0.0.dylib"
-        self.assertTrue(sdl2_frameworks.is_file(), f"Missing {sdl2_frameworks}")
-        self.assertTrue(sdl2_macos.is_file(), f"Missing {sdl2_macos}")
+        info_plist = self.APP_PATH / "Contents" / "Info.plist"
+        self.assertTrue(info_plist.is_file(), f"Missing {info_plist}")
+
+        icon = self.APP_PATH / "Contents" / "Resources" / "AppIcon.icns"
+        self.assertTrue(icon.is_file(), f"Missing {icon}")
+
+        # Bundled adb makes the app self-contained for USB mirroring.
+        bundled_adb = self.APP_PATH / "Contents" / "MacOS" / "adb"
+        if bundled_adb.exists():
+            self.assertTrue(os.access(bundled_adb, os.X_OK), f"{bundled_adb} is not executable")
 
     def test_otool_no_sdl3_dependency(self):
-        """otool -L on mirror_client must verify SDL2 and complete absence of SDL3."""
-        for subpath in ["Contents/MacOS/mirror_client", "Contents/Frameworks/mirror_client"]:
-            target = self.APP_PATH / subpath
-            proc = subprocess.run(
-                ["otool", "-L", str(target)],
-                capture_output=True,
-                text=True,
-                check=True
-            )
-            output = proc.stdout
-            self.assertIn("libSDL2", output, f"mirror_client at {subpath} must link against libSDL2")
-            self.assertNotIn("sdl3", output.lower(), f"mirror_client at {subpath} unexpectedly linked against sdl3")
-            self.assertNotIn("libsdl3", output.lower(), f"mirror_client at {subpath} unexpectedly linked against libsdl3")
+        """otool -L: the SwiftUI app must link only system libraries — no SDL, no homebrew paths."""
+        self._require_app_built()
+        target = self.APP_PATH / "Contents" / "MacOS" / "LinkToMac"
+        proc = subprocess.run(
+            ["otool", "-L", str(target)],
+            capture_output=True,
+            text=True,
+            check=True
+        )
+        output = proc.stdout.lower()
+        self.assertNotIn("sdl3", output, "LinkToMac unexpectedly linked against sdl3")
+        self.assertNotIn("sdl2", output, "SwiftUI app must not link SDL (renderer is Metal/SwiftUI)")
+        self.assertNotIn(
+            "/opt/homebrew", output,
+            f"SwiftUI app must be self-contained (no homebrew runtime deps): {proc.stdout}"
+        )
+        self.assertNotIn("/usr/local/cellar", output, "SwiftUI app links a Homebrew Cellar dylib")
 
     def test_codesign_bundle_verification(self):
-        """codesign --verify --deep --strict must pass on LinktoMac.app."""
+        """codesign --verify --deep --strict must pass on LinkToMac.app."""
+        self._require_app_built()
         proc = subprocess.run(
             ["codesign", "--verify", "--deep", "--strict", str(self.APP_PATH)],
             capture_output=True,
@@ -271,9 +283,12 @@ class TestPackagingArtifactsAdversarial(unittest.TestCase):
         )
 
     def test_dmg_mountability_and_contents(self):
-        """LinktoMac.dmg must mount cleanly and contain LinktoMac.app."""
-        self.assertTrue(self.DMG_PATH.is_file(), f"{self.DMG_PATH} does not exist")
-        self.assertGreater(self.DMG_PATH.stat().st_size, 10_000_000, "DMG size should exceed 10MB")
+        """dist/LinkToMac.dmg must mount cleanly and contain the app + /Applications symlink."""
+        if not self.DMG_PATH.is_file():
+            self.skipTest(
+                "Release DMG not built yet — run: cd allcode/LinkToMac-macOS && ./build_mac_app.sh"
+            )
+        self.assertGreater(self.DMG_PATH.stat().st_size, 1_000_000, "DMG size should exceed 1MB")
 
         # Mount dmg
         mount_proc = subprocess.run(
@@ -283,7 +298,7 @@ class TestPackagingArtifactsAdversarial(unittest.TestCase):
             check=True
         )
         mount_output = mount_proc.stdout
-        
+
         # Extract mount point
         mount_point = None
         for line in mount_output.splitlines():
@@ -295,11 +310,15 @@ class TestPackagingArtifactsAdversarial(unittest.TestCase):
         mount_path = Path(mount_point)
 
         try:
-            app_in_dmg = mount_path / "LinktoMac.app"
+            app_in_dmg = mount_path / "LinkToMac.app"
             self.assertTrue(app_in_dmg.is_dir(), f"LinktoMac.app not found in mounted DMG: {mount_path}")
-            # Verify internal binary in DMG
-            dmg_mirror = app_in_dmg / "Contents" / "MacOS" / "mirror_client"
-            self.assertTrue(dmg_mirror.is_file(), f"mirror_client missing from DMG app bundle: {dmg_mirror}")
+            # Verify internal executable in DMG
+            dmg_bin = app_in_dmg / "Contents" / "MacOS" / "LinkToMac"
+            self.assertTrue(dmg_bin.is_file(), f"LinkToMac binary missing from DMG app bundle: {dmg_bin}")
+            # Drag-to-Applications symlink
+            apps_symlink = mount_path / "Applications"
+            self.assertTrue(apps_symlink.is_symlink() or apps_symlink.exists(),
+                            f"Applications symlink missing from DMG: {apps_symlink}")
         finally:
             # Always detach
             subprocess.run(["hdiutil", "detach", mount_point], capture_output=True, check=False)

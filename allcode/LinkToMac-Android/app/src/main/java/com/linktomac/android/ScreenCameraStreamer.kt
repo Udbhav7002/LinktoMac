@@ -15,6 +15,7 @@ import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import kotlinx.coroutines.*
@@ -33,6 +34,15 @@ object ScreenCameraStreamer {
     @Volatile
     var activeMediaProjection: MediaProjection? = null
 
+    /**
+     * The stream mode actually in flight (one of MIRROR, WEBCAM_BACK,
+     * WEBCAM_FRONT, MIC_STREAM, or NONE). Reported to the Mac in every
+     * STATUS_UPDATE (`streamMode`) so its checkmarks follow the phone's REAL
+     * state instead of its optimistic request (Mac fixlist T19).
+     */
+    @Volatile
+    var activeStreamMode: String = "NONE"
+
     fun handleStreamControl(context: Context, mode: String) {
         handleStreamControl(context, org.json.JSONObject().put("mode", mode))
     }
@@ -43,26 +53,54 @@ object ScreenCameraStreamer {
             "REMOTE_TAP" -> {
                 val normX = payload.optString("x").toFloatOrNull() ?: return
                 val normY = payload.optString("y").toFloatOrNull() ?: return
+                if (!requireAccessibility()) return
                 LinkTouchAccessibilityService.instance?.performNormalizedTap(normX, normY)
+            }
+            "REMOTE_TOUCH" -> {
+                // Continuous mouse drag / swipe from the Mac.
+                val normX = payload.optString("x").toFloatOrNull() ?: return
+                val normY = payload.optString("y").toFloatOrNull() ?: return
+                if (!requireAccessibility()) return
+                when (payload.optString("phase")) {
+                    "began" -> LinkTouchAccessibilityService.instance?.beginRemoteDrag(normX, normY)
+                    "moved" -> LinkTouchAccessibilityService.instance?.continueRemoteDrag(normX, normY)
+                    "ended" -> LinkTouchAccessibilityService.instance?.endRemoteDrag()
+                    "cancelled" -> LinkTouchAccessibilityService.instance?.cancelRemoteDrag()
+                }
+            }
+            "REMOTE_SCROLL" -> {
+                val normX = payload.optString("x").toFloatOrNull() ?: 0.5f
+                val normY = payload.optString("y").toFloatOrNull() ?: 0.5f
+                val dy = payload.optString("dy").toFloatOrNull() ?: return
+                if (!requireAccessibility()) return
+                LinkTouchAccessibilityService.instance?.performNormalizedScroll(normX, normY, dy)
             }
             "REMOTE_KEY" -> {
                 val keyCode = payload.optString("keyCode").toIntOrNull() ?: return
+                if (!requireAccessibility()) return
                 LinkTouchAccessibilityService.instance?.performRemoteKey(keyCode)
             }
             "WEBCAM_BACK" -> {
                 stopAllStreams()
+                activeStreamMode = "WEBCAM_BACK"
+                LinkConnectionService.instance?.upgradeForegroundTypes(camera = true, microphone = false)
                 startCameraStream(context, CameraCharacteristics.LENS_FACING_BACK)
             }
             "WEBCAM_FRONT" -> {
                 stopAllStreams()
+                activeStreamMode = "WEBCAM_FRONT"
+                LinkConnectionService.instance?.upgradeForegroundTypes(camera = true, microphone = false)
                 startCameraStream(context, CameraCharacteristics.LENS_FACING_FRONT)
             }
             "MIC_STREAM" -> {
                 stopAllStreams()
-                startMicrophoneStream()
+                activeStreamMode = "MIC_STREAM"
+                LinkConnectionService.instance?.upgradeForegroundTypes(camera = false, microphone = true)
+                startMicrophoneStream(context)
             }
             "MIRROR" -> {
                 stopAllStreams()
+                activeStreamMode = "MIRROR"
                 startMirrorStatusPreview(context)
             }
             "NONE" -> {
@@ -72,6 +110,24 @@ object ScreenCameraStreamer {
                 // Do NOT call stopAllStreams() for unknown or action commands!
             }
         }
+    }
+
+    /**
+     * Input commands arrive over the wire even when the accessibility service is
+     * unbound — Android DISABLES it on every app update. Instead of swallowing
+     * the gesture silently, tell the user exactly what to re-enable (throttled
+     * so a drag doesn't spam the status line).
+     */
+    private var lastAccessibilityHintMs = 0L
+    private fun requireAccessibility(): Boolean {
+        if (LinkTouchAccessibilityService.instance != null) return true
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastAccessibilityHintMs > 10_000L) {
+            lastAccessibilityHintMs = now
+            LinkConnectionService.statusMessage =
+                StatusCatalog.S.PERMISSION_ACCESSIBILITY
+        }
+        return false
     }
 
     @SuppressLint("MissingPermission")
@@ -114,49 +170,96 @@ object ScreenCameraStreamer {
                         listOf(reader.surface),
                         object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(session: CameraCaptureSession) {
-                                session.setRepeatingRequest(req.build(), null, handler)
+                                try {
+                                    session.setRepeatingRequest(req.build(), null, handler)
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "Webcam repeating request failed: ${e.message}")
+                                }
                             }
-                            override fun onConfigureFailed(session: CameraCaptureSession) {}
+                            override fun onConfigureFailed(session: CameraCaptureSession) {
+                                Log.w(TAG, "Webcam capture session configuration failed")
+                                LinkConnectionService.statusMessage =
+                                    StatusCatalog.S.WEBCAM_START_FAILED
+                            }
                         },
                         handler
                     )
                 }
                 override fun onDisconnected(camera: CameraDevice) { camera.close() }
-                override fun onError(camera: CameraDevice, error: Int) { camera.close() }
+                override fun onError(camera: CameraDevice, error: Int) {
+                    Log.w(TAG, "Webcam camera error code $error")
+                    camera.close()
+                }
             }, handler)
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            // Missing CAMERA permission or a busy camera must never fail
+            // silently — the Mac user would stare at a frozen video tile.
+            Log.w(TAG, "Webcam open failed: ${e.message}")
+            LinkConnectionService.statusMessage =
+                StatusCatalog.S.PERMISSION_CAMERA
+        }
     }
 
     @SuppressLint("MissingPermission")
-    private fun startMicrophoneStream() {
-        streamJob = CoroutineScope(Dispatchers.IO).launch {
-            val sampleRate = 16000
-            val minBuf = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-            val buf = ByteArray(2048)
-            recorder.startRecording()
+    private fun startMicrophoneStream(context: Context) {
+        if (context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+            != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.w(TAG, "Mic stream requested without RECORD_AUDIO permission")
+            LinkConnectionService.statusMessage =
+                StatusCatalog.S.PERMISSION_MIC
+            return
+        }
+        // Own exception handler: an AudioRecord failure must never propagate
+        // as an unhandled coroutine exception (that crashed the whole app).
+        streamJob = CoroutineScope(Dispatchers.IO + CoroutineExceptionHandler { _, e ->
+            Log.e(TAG, "Mic stream crashed", e)
+        }).launch {
+            var recorder: AudioRecord? = null
             try {
+                val sampleRate = 16000
+                val minBuf = AudioRecord.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBuf <= 0) {
+                    Log.w(TAG, "AudioRecord.getMinBufferSize failed: $minBuf")
+                    LinkConnectionService.statusMessage = StatusCatalog.S.MIC_UNAVAILABLE
+                    return@launch
+                }
+                recorder = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2
+                )
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    Log.w(TAG, "AudioRecord init failed (state ${recorder.state})")
+                    LinkConnectionService.statusMessage = StatusCatalog.S.MIC_UNAVAILABLE
+                    return@launch
+                }
+                recorder.startRecording()
+                val buf = ByteArray(2048)
                 while (isActive) {
                     val read = recorder.read(buf, 0, buf.size)
                     if (read > 0) {
                         val chunk = buf.copyOf(read)
                         val frame = WireProtocol.packFrame(WireProtocol.FRAME_AUDIO_PCM, chunk)
                         LinkConnectionService.instance?.sendRawFrame(frame)
+                    } else {
+                        // Never busy-spin on transient read errors — that
+                        // pinned a CPU core for the whole stream lifetime.
+                        delay(10)
                     }
                 }
+            } catch (e: Exception) {
+                Log.w(TAG, "Mic stream ended: ${e.message}")
             } finally {
-                recorder.stop()
-                recorder.release()
+                // stop() throws IllegalStateException when never started.
+                try { recorder?.stop() } catch (_: Exception) {}
+                try { recorder?.release() } catch (_: Exception) {}
             }
         }
     }
@@ -275,6 +378,11 @@ object ScreenCameraStreamer {
     private var remoteClientOutput: java.io.OutputStream? = null
     private var remoteClientThread: kotlinx.coroutines.Job? = null
 
+    // Socket.isConnected stays true after close(), so the encoder drain loop
+    // cannot use it as a stop signal — it needs an explicit flag or it would
+    // idle forever holding the MediaCodec and VirtualDisplay.
+    @Volatile private var remoteClientActive = false
+
     /**
      * Dials out to a Pinggy relay endpoint and streams H.264 video into it,
      * speaking the binary handshake required by the Mac mirror_client server mode.
@@ -285,7 +393,10 @@ object ScreenCameraStreamer {
      */
     fun startRemoteClient(host: String, port: Int, token: String) {
         stopAllStreams()
-        remoteClientThread = CoroutineScope(Dispatchers.IO).launch {
+        remoteClientActive = true
+        remoteClientThread = CoroutineScope(Dispatchers.IO + CoroutineExceptionHandler { _, e ->
+            Log.e(TAG, "Remote video client crashed", e)
+        }).launch {
             try {
                 val s = java.net.Socket()
                 s.tcpNoDelay = true
@@ -317,7 +428,12 @@ object ScreenCameraStreamer {
                 // 3. Start MediaProjection-based H.264 encoder streaming into output stream
                 startMediaProjectionEncoder(s.getOutputStream(), targetW, targetH)
             } catch (e: Exception) {
+                remoteClientActive = false
                 Log.e(TAG, "Remote client connect failed", e)
+                // No "relay" jargon and no raw exception text on the status
+                // line — map the failure shape to one honest, friendly line.
+                LinkConnectionService.statusMessage =
+                    StatusCatalog.remoteVideoFailure(e.message ?: e.javaClass.simpleName)
             }
         }
     }
@@ -328,7 +444,10 @@ object ScreenCameraStreamer {
      */
     private fun startMediaProjectionEncoder(out: java.io.OutputStream, width: Int, height: Int) {
         val proj = activeMediaProjection ?: run {
+            remoteClientActive = false
             Log.w(TAG, "No MediaProjection — request from Activity first")
+            LinkConnectionService.statusMessage =
+                StatusCatalog.S.SCREEN_APPROVAL_NEEDED
             return
         }
 
@@ -358,7 +477,7 @@ object ScreenCameraStreamer {
 
         kotlin.concurrent.thread(name = "remote-encoder-drain", start = true) {
             try {
-                while (remoteClientSocket?.isConnected == true && !Thread.interrupted()) {
+                while (remoteClientActive && !Thread.interrupted()) {
                     val outBufIndex = encoder.dequeueOutputBuffer(bufferInfo, 10_000)
                     if (outBufIndex < 0) {
                         if (outBufIndex == android.media.MediaCodec.INFO_TRY_AGAIN_LATER) continue
@@ -394,9 +513,11 @@ object ScreenCameraStreamer {
      * Terminates all ongoing screen/camera streams and closes remote client connections.
      */
     fun stopAllStreams() {
+        activeStreamMode = "NONE"
         streamJob?.cancel()
         streamJob = null
 
+        remoteClientActive = false
         try { remoteClientSocket?.close() } catch (_: Exception) {}
         remoteClientSocket = null
         remoteClientOutput = null
@@ -416,23 +537,82 @@ object ScreenCameraStreamer {
         workerThread = null
     }
 
+    /**
+     * YUV_420_888 -> JPEG via a correctly assembled NV21 buffer.
+     *
+     * The previous version blindly concatenated the three plane buffers, which
+     * only worked by accident on semi-planar sensors (pixelStride 2) and
+     * produced green/purple garbage on planar sensors (pixelStride 1); it also
+     * ignored rowStride padding, shifting rows on aligned allocators. This
+     * handles both layouts and strips stride padding row by row.
+     */
     private fun yuv420ToJpeg(image: android.media.Image): ByteArray? {
         return try {
-            val yBuffer = image.planes[0].buffer
-            val uBuffer = image.planes[1].buffer
-            val vBuffer = image.planes[2].buffer
-            val ySize = yBuffer.remaining()
-            val uSize = uBuffer.remaining()
-            val vSize = vBuffer.remaining()
-            val nv21 = ByteArray(ySize + uSize + vSize)
-            yBuffer.get(nv21, 0, ySize)
-            vBuffer.get(nv21, ySize, vSize)
-            uBuffer.get(nv21, ySize + vSize, uSize)
-            val yuvImage = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
+            val width = image.width
+            val height = image.height
+            val yPlane = image.planes[0]
+            val uPlane = image.planes[1]
+            val vPlane = image.planes[2]
+            val yBuffer = yPlane.buffer
+            val uBuffer = uPlane.buffer
+            val vBuffer = vPlane.buffer
+
+            val nv21 = ByteArray(width * height * 3 / 2)
+
+            // Luma: copy row by row when the plane carries stride padding.
+            var pos = 0
+            if (yPlane.pixelStride == 1 && yPlane.rowStride == width) {
+                yBuffer.position(0)
+                yBuffer.get(nv21, 0, width * height)
+                pos = width * height
+            } else {
+                val yRow = ByteArray(width)
+                for (row in 0 until height) {
+                    yBuffer.position(row * yPlane.rowStride)
+                    yBuffer.get(yRow, 0, width)
+                    System.arraycopy(yRow, 0, nv21, pos, width)
+                    pos += width
+                }
+            }
+
+            // Chroma: 4:2:0, NV21 wants interleaved V,U pairs.
+            val chromaWidth = width / 2
+            val chromaHeight = height / 2
+            val chromaRowBytes = chromaWidth * 2
+            val chromaRow = ByteArray(chromaRowBytes)
+            if (vPlane.pixelStride == 2 && uPlane.pixelStride == 2) {
+                // Semi-planar: the V plane buffer already holds V,U,V,U...
+                for (row in 0 until chromaHeight) {
+                    vBuffer.position(row * vPlane.rowStride)
+                    // Some allocators size the last row short — zero-pad the
+                    // tail instead of underflowing the buffer.
+                    val n = minOf(chromaRowBytes, vBuffer.remaining())
+                    vBuffer.get(chromaRow, 0, n)
+                    System.arraycopy(chromaRow, 0, nv21, pos, n)
+                    if (n < chromaRowBytes) {
+                        java.util.Arrays.fill(nv21, pos + n, pos + chromaRowBytes, 0.toByte())
+                    }
+                    pos += chromaRowBytes
+                }
+            } else {
+                // Planar: interleave V and U per pixel (absolute gets, so the
+                // differing U/V row strides and pixel strides are both safe).
+                for (row in 0 until chromaHeight) {
+                    val vRowStart = row * vPlane.rowStride
+                    val uRowStart = row * uPlane.rowStride
+                    for (col in 0 until chromaWidth) {
+                        nv21[pos++] = vBuffer.get(vRowStart + col * vPlane.pixelStride)
+                        nv21[pos++] = uBuffer.get(uRowStart + col * uPlane.pixelStride)
+                    }
+                }
+            }
+
+            val yuvImage = YuvImage(nv21, ImageFormat.NV21, width, height, null)
             val out = ByteArrayOutputStream()
-            yuvImage.compressToJpeg(Rect(0, 0, image.width, image.height), 65, out)
+            yuvImage.compressToJpeg(Rect(0, 0, width, height), 65, out)
             out.toByteArray()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "YUV to JPEG conversion failed: ${e.message}")
             null
         }
     }

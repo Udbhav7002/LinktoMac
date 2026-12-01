@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Quiet Premium light palette — mirrors LinkTheme.swift -->
+<resources>
+    <!-- Surfaces -->
+    <color name="canvas">#F5F5F7</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="surface_alt">#F2F2F7</color>
+
+    <!-- Text -->
+    <color name="text_primary">#1D1D1F</color>
+    <color name="text_secondary">#6E6E73</color>
+    <color name="text_tertiary">#AEAEB2</color>
+
+    <!-- Hairlines & separators -->
+    <color name="hairline">#14000000</color>   <!-- 8% black -->
+    <color name="separator">#0F000000</color>  <!-- 6% black -->
+
+    <!-- Brand & semantic status -->
+    <color name="accent">#0071E3</color>
+    <color name="accent_pressed">#005ECB</color>
+    <color name="accent_quiet">#1A0071E3</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="success">#34C759</color>
+    <color name="success_quiet">#1F34C759</color>
+    <color name="success_stroke">#2E34C759</color>
+    <color name="warning">#FF9500</color>
+    <color name="warning_quiet">#1FFF9500</color>
+    <color name="warning_stroke">#2EFF9500</color>
+    <color name="danger">#FF3B30</color>
+    <color name="danger_pressed">#D70015</color>
+
+    <!-- Ripple -->
+    <color name="ripple_quiet">#220071E3</color>
+    <color name="ripple_neutral">#1F000000</color>
+</resources>

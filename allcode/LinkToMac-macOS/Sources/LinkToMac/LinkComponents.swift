@@ -1,163 +1,65 @@
 import SwiftUI
+import AppKit
 
-// MARK: - Card surface: matte fill + 1px hairline. NO shadow, NO border, NO GroupBox.
-struct LinkCardModifier: ViewModifier {
-    var padding: CGFloat = LS.l
-    var corner: CGFloat = LR.card
+struct SectionHeader<Actions: View>: View {
+    let title: String
+    let subtitle: String
+    private let actions: Actions
 
-    func body(content: Content) -> some View {
+    init(title: String, subtitle: String = "", @ViewBuilder actions: () -> Actions) {
+        self.title = title
+        self.subtitle = subtitle
+        self.actions = actions()
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: LS.l) {
+            VStack(alignment: .leading, spacing: LS.xs) {
+                Text(title).font(.largeTitle.bold())
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: LS.l)
+            actions
+        }
+        .padding(.horizontal, LS.xxl)
+        .padding(.top, LS.xxl)
+        .padding(.bottom, LS.l)
+    }
+}
+
+extension SectionHeader where Actions == EmptyView {
+    init(title: String, subtitle: String = "") {
+        self.title = title
+        self.subtitle = subtitle
+        self.actions = EmptyView()
+    }
+}
+
+struct MacCard<Content: View>: View {
+    private let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
         content
-            .padding(padding)
+            .padding(LS.l)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(LinkTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: corner))
+            .clipShape(RoundedRectangle(cornerRadius: LR.card, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: corner)
-                    .strokeBorder(LinkTheme.hairline, lineWidth: 1)
+                RoundedRectangle(cornerRadius: LR.card, style: .continuous)
+                    .strokeBorder(LinkTheme.hairline.opacity(0.65), lineWidth: 1)
             )
     }
 }
 
-extension View {
-    func linkCard(padding: CGFloat = LS.l, corner: CGFloat = LR.card) -> some View {
-        modifier(LinkCardModifier(padding: padding, corner: corner))
-    }
-}
-
-// MARK: - Buttons
-
-/// Solid accent button (primary action). White label, matte fill, opacity press feedback.
-struct PrimaryButtonStyle: ButtonStyle {
-    var tint: Color = LinkTheme.accent
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Color.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .frame(minHeight: 28)
-            .background(tint)
-            .clipShape(RoundedRectangle(cornerRadius: LR.control))
-            .opacity(configuration.isPressed ? 0.85 : 1.0)
-    }
-}
-
-/// Tinted quiet button (secondary action). Accent label on accent@10% fill.
-struct QuietButtonStyle: ButtonStyle {
-    var tint: Color = LinkTheme.accent
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(tint)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(tint.opacity(0.10))
-            .clipShape(RoundedRectangle(cornerRadius: LR.control))
-            .opacity(configuration.isPressed ? 0.8 : 1.0)
-    }
-}
-
-/// Small square icon button for toolbars/lists.
-struct IconButtonStyle: ButtonStyle {
-    var tint: Color = LinkTheme.textSecondary
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(tint)
-            .frame(width: 28, height: 28)
-            .background(LinkTheme.surfaceAlt.opacity(configuration.isPressed ? 1.0 : 0.0))
-            .clipShape(RoundedRectangle(cornerRadius: LR.control))
-            .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.7 : 1.0)
-    }
-}
-
-extension ButtonStyle where Self == PrimaryButtonStyle {
-    static var primary: PrimaryButtonStyle { PrimaryButtonStyle() }
-    static var dangerPrimary: PrimaryButtonStyle { PrimaryButtonStyle(tint: LinkTheme.danger) }
-}
-extension ButtonStyle where Self == QuietButtonStyle {
-    static var quiet: QuietButtonStyle { QuietButtonStyle() }
-    static var quietDanger: QuietButtonStyle { QuietButtonStyle(tint: LinkTheme.danger) }
-    static var quietWarning: QuietButtonStyle { QuietButtonStyle(tint: LinkTheme.warning) }
-}
-extension ButtonStyle where Self == IconButtonStyle {
-    static var icon: IconButtonStyle { IconButtonStyle() }
-}
-
-// MARK: - Filled text field (replaces .roundedBorder everywhere)
-struct LinkTextFieldStyle: TextFieldStyle {
-    func _body(configuration: TextField<_Label>) -> some View {
-        configuration
-            .font(.subheadline)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(LinkTheme.surfaceAlt)
-            .clipShape(RoundedRectangle(cornerRadius: LR.control))
-            .overlay(
-                RoundedRectangle(cornerRadius: LR.control)
-                    .strokeBorder(LinkTheme.hairline, lineWidth: 1)
-            )
-    }
-}
-
-// MARK: - Semantic status dot
-enum LinkStatus { case connected, waiting, disconnected }
-
-struct StatusDot: View {
-    let state: LinkStatus
-    var size: CGFloat = 7
-
-    var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: size, height: size)
-    }
-
-    private var color: Color {
-        switch state {
-        case .connected:   return LinkTheme.success
-        case .waiting:     return LinkTheme.warning
-        case .disconnected: return LinkTheme.textTertiary
-        }
-    }
-}
-
-// MARK: - Neutral capsule badge (replaces green count badges)
-struct CountBadge: View {
-    let count: Int
-
-    var body: some View {
-        Text("\(count)")
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(LinkTheme.textSecondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(LinkTheme.surfaceAlt)
-            .clipShape(Capsule())
-    }
-}
-
-// MARK: - Deterministic muted initials avatar
-struct AvatarView: View {
-    let name: String
-    var size: CGFloat = 32
-
-    var body: some View {
-        ZStack {
-            Circle().fill(LinkAvatar.color(for: name))
-            Text(String(name.prefix(1)).uppercased())
-                .font(.system(size: size * 0.42, weight: .semibold))
-                .foregroundStyle(Color.white)
-        }
-        .frame(width: size, height: size)
-        .accessibilityHidden(true)
-    }
-}
-
-// MARK: - Empty state (quiet, tertiary) with optional action button
 struct EmptyStateView: View {
     let icon: String
     let title: String
@@ -168,77 +70,117 @@ struct EmptyStateView: View {
     var body: some View {
         VStack(spacing: LS.m) {
             Image(systemName: icon)
-                .font(.system(size: 36, weight: .light))
-                .foregroundStyle(LinkTheme.textTertiary)
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(LinkTheme.textSecondary)
+                .font(.system(size: 34, weight: .regular))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text(title).font(.title3.weight(.semibold))
             Text(message)
-                .font(.subheadline)
-                .foregroundStyle(LinkTheme.textTertiary)
+                .font(.body)
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
+                .frame(maxWidth: 440)
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
-                    .buttonStyle(.primary)
+                    .buttonStyle(.borderedProminent)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityElement(children: .combine)
+        .padding(LS.xxl)
     }
 }
 
-// MARK: - Section header: title + trailing actions, consistent padding
-struct SectionHeader<Trailing: View>: View {
-    let title: String
-    var subtitle: String? = nil
-    @ViewBuilder var trailing: () -> Trailing
+struct StatusDot: View {
+    enum State { case connected, waiting, disconnected }
+    let state: State
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: LS.m) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.title2.bold()).foregroundStyle(LinkTheme.textPrimary)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(LinkTheme.textSecondary)
+        Circle()
+            .fill(color)
+            .frame(width: 8, height: 8)
+            .accessibilityLabel(label)
+    }
+
+    private var color: Color {
+        switch state {
+        case .connected: return LinkTheme.success
+        case .waiting: return LinkTheme.warning
+        case .disconnected: return LinkTheme.textTertiary
+        }
+    }
+
+    private var label: String {
+        switch state {
+        case .connected: return "Connected"
+        case .waiting: return "Waiting"
+        case .disconnected: return "Disconnected"
+        }
+    }
+}
+
+struct AvatarView: View {
+    let name: String
+    var size: CGFloat = 32
+
+    var body: some View {
+        Text(initials)
+            .font(.system(size: size * 0.36, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+            .frame(width: size, height: size)
+            .background(Color.accentColor.opacity(0.12))
+            .clipShape(Circle())
+            .accessibilityHidden(true)
+    }
+
+    private var initials: String {
+        let words = name.split(separator: " ")
+        let value = words.prefix(2).compactMap { $0.first }.map(String.init).joined()
+        return value.isEmpty ? "?" : value.uppercased()
+    }
+}
+
+struct RelayStatusRow: View {
+    @ObservedObject var tunnel: PinggyTunnelManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: LS.m) {
+            HStack(alignment: .center, spacing: LS.m) {
+                StatusDot(state: tunnel.isRunning ? .connected : (tunnel.isConnecting ? .waiting : .disconnected))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tunnel.isRunning ? "Remote relay is on" : (tunnel.isConnecting ? "Starting remote relay…" : "Remote relay is off"))
+                        .font(.headline)
+                    Text(tunnel.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                Spacer()
+                Button(tunnel.isRunning || tunnel.isConnecting ? "Stop" : "Start") {
+                    tunnel.toggleTunnel()
+                }
+                .buttonStyle(.bordered)
             }
-            Spacer()
-            trailing()
+            if tunnel.isRunning || tunnel.isConnecting {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .opacity(tunnel.isConnecting ? 1 : 0)
+            }
+            if let error = tunnel.lastError, !error.isEmpty {
+                Text(error).font(.caption).foregroundStyle(LinkTheme.danger)
+            }
         }
-        .padding(.horizontal, LS.xl)
-        .padding(.top, LS.xl)
-        .padding(.bottom, LS.s)
     }
 }
 
-// MARK: - Hairline divider
-struct HairlineDivider: View {
-    var body: some View {
-        Rectangle()
-            .fill(LinkTheme.separator)
-            .frame(height: 1)
-    }
-}
-
-// MARK: - Small monospaced value line (IP, port, token, paths)
-struct MonoValue: View {
-    let label: String
-    let value: String
-    var prominent: Bool = false
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(LinkTheme.textSecondary)
-            Spacer(minLength: 12)
-            Text(value)
-                .font(.system(.subheadline, design: .monospaced))
-                .foregroundStyle(prominent ? LinkTheme.accent : LinkTheme.textPrimary)
-                .bold(prominent)
-                .textSelection(.enabled)
-        }
+extension View {
+    func linkCard(padding: CGFloat = LS.l) -> some View {
+        self
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LinkTheme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: LR.card, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: LR.card, style: .continuous)
+                    .strokeBorder(LinkTheme.hairline.opacity(0.65), lineWidth: 1)
+            )
     }
 }

@@ -147,6 +147,7 @@ class CertificateManager:
             return
 
         try:
+            import ipaddress
             from cryptography import x509
             from cryptography.hazmat.primitives import hashes, serialization
             from cryptography.hazmat.primitives.asymmetric import rsa
@@ -177,7 +178,10 @@ class CertificateManager:
             ).not_valid_after(
                 now + datetime.timedelta(days=3650)
             ).add_extension(
-                x509.SubjectAlternativeName([x509.DNSName("localhost"), x509.IPAddress("127.0.0.1")]),
+                x509.SubjectAlternativeName([
+                    x509.DNSName("localhost"),
+                    x509.IPAddress(ipaddress.IPv4Address("127.0.0.1")),
+                ]),
                 critical=False
             ).add_extension(
                 x509.BasicConstraints(ca=False, path_length=None),

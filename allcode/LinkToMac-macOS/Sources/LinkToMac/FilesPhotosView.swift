@@ -1,371 +1,229 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - Files browser & transfers workspace
 struct FilesWorkspaceView: View {
-    @ObservedObject var conn = ConnectionManager.shared
-    @LocalState private var isDropTargeted: Bool = false
+    @ObservedObject private var conn = ConnectionManager.shared
+    @LocalState private var isDropTargeted = false
 
-    let quickBookmarks: [(String, String)] = [
+    private let bookmarks = [
         ("Downloads", "/sdcard/Download"),
         ("Camera", "/sdcard/DCIM/Camera"),
         ("Pictures", "/sdcard/Pictures"),
         ("Movies", "/sdcard/Movies"),
         ("Documents", "/sdcard/Documents"),
-        ("Storage", "/sdcard")
+        ("Storage", "/sdcard"),
     ]
 
     var body: some View {
-        HSplitView {
-            storagePane
-            transfersPane
-        }
-        .background(LinkTheme.canvas)
-    }
-
-    // MARK: Left — Android storage
-    private var storagePane: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: LS.s) {
-                Text("Android storage")
-                    .font(.headline)
-                    .foregroundStyle(LinkTheme.textPrimary)
-                Spacer()
-                Button("Send files") { pickMacFilesToSend() }
-                    .buttonStyle(.primary)
-                Button {
-                    conn.requestDirectoryListing(path: conn.currentDirectoryPath)
-                } label: {
+        VStack(spacing: 0) {
+            SectionHeader(title: "Files", subtitle: "Browse Android storage and transfer files in either direction") {
+                Button("Send files", action: pickFiles)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!conn.isConnected)
+                Button(action: { conn.requestDirectoryListing(path: conn.currentDirectoryPath) }) {
                     Image(systemName: "arrow.clockwise")
                 }
-                .buttonStyle(.icon)
-                .help("Refresh this folder")
+                .disabled(!conn.isConnected)
+                .accessibilityLabel("Refresh folder")
             }
-            .padding(.horizontal, LS.l)
-            .padding(.top, LS.m)
-            .padding(.bottom, LS.s)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: LS.s) {
-                    ForEach(quickBookmarks, id: \.1) { name, path in
-                        Button(name) {
-                            conn.requestDirectoryListing(path: path)
+            VStack(alignment: .leading, spacing: LS.m) {
+                if conn.isConnected {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack {
+                            ForEach(bookmarks, id: \.1) { name, path in
+                                Button(name) { conn.requestDirectoryListing(path: path) }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
                         }
-                        .buttonStyle(.quiet)
-                        .controlSize(.small)
+                    }
+                    HStack {
+                        Button(action: openParent) {
+                            Image(systemName: "chevron.left")
+                        }
+                        .accessibilityLabel("Parent folder")
+                        Text(conn.currentDirectoryPath)
+                            .font(.callout.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                            .textSelection(.enabled)
+                        Spacer()
                     }
                 }
-                .padding(.horizontal, LS.l)
-                .padding(.bottom, LS.s)
             }
+            .padding(.horizontal, LS.xxl)
+            .padding(.bottom, LS.m)
 
-            HStack(spacing: LS.s) {
-                Button {
-                    let parent = (conn.currentDirectoryPath as NSString).deletingLastPathComponent
-                    if !parent.isEmpty { conn.requestDirectoryListing(path: parent) }
-                } label: {
-                    Image(systemName: "chevron.left")
+            Divider()
+            if !conn.isConnected {
+                EmptyStateView(icon: "iphone.and.arrow.forward", title: "Connect your phone", message: "Your Android files will be available here after pairing.")
+            } else if conn.remoteFiles.isEmpty {
+                EmptyStateView(icon: "folder", title: "No items in this folder", message: "Choose another folder or send files from your Mac.")
+            } else {
+                List(conn.remoteFiles) { file in
+                    HStack(spacing: LS.m) {
+                        Image(systemName: file.isDirectory ? "folder" : "doc")
+                            .foregroundStyle(file.isDirectory ? Color.accentColor : Color.secondary)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(file.name).lineLimit(1)
+                            if !file.isDirectory {
+                                Text(ByteCountFormatter.string(fromByteCount: file.sizeBytes, countStyle: .file))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        if file.isDirectory {
+                            Button("Open") { conn.requestDirectoryListing(path: file.path) }
+                        } else {
+                            Button("Download") {
+                                conn.pullRemoteFileToMac(remotePath: file.path, fileName: file.name, revealInFinder: true)
+                            }
+                        }
+                    }
+                    .padding(.vertical, LS.xs)
+                    .contextMenu {
+                        if file.isDirectory {
+                            Button("Open") { conn.requestDirectoryListing(path: file.path) }
+                        } else {
+                            Button("Download") {
+                                conn.pullRemoteFileToMac(remotePath: file.path, fileName: file.name, revealInFinder: true)
+                            }
+                        }
+                    }
                 }
-                .buttonStyle(.icon)
-                .help("Go to parent folder")
-                Text(conn.currentDirectoryPath)
-                    .font(.caption.monospaced() as Font)
-                    .foregroundStyle(LinkTheme.textSecondary)
-                    .textSelection(.enabled)
-                    .lineLimit(1)
-                    .truncationMode(.head)
-                Spacer()
+                .listStyle(.inset)
             }
-            .padding(.horizontal, LS.l)
-            .padding(.bottom, LS.s)
 
-            List(conn.remoteFiles) { file in
-                FileRow(file: file)
+            if !conn.transfers.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: LS.s) {
+                    Text("Transfers").font(.headline)
+                    ScrollView {
+                        LazyVStack(spacing: LS.s) {
+                            ForEach(conn.transfers) { item in
+                                HStack(spacing: LS.m) {
+                                    Image(systemName: item.direction.contains("Sending") ? "arrow.up.circle" : "arrow.down.circle")
+                                    VStack(alignment: .leading, spacing: LS.xs) {
+                                        Text(item.fileName).lineLimit(1).truncationMode(.middle)
+                                        ProgressView(value: item.progress)
+                                    }
+                                    Text(item.isFailed ? "Failed" : (item.isCompleted ? "Complete" : "\(Int(item.progress * 100))%"))
+                                        .font(.caption)
+                                        .foregroundStyle(item.isFailed ? LinkTheme.danger : Color.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(LS.l)
+                .frame(maxHeight: 210)
+                .background(LinkTheme.surface)
             }
-            .listStyle(.plain)
         }
-        .frame(minWidth: 420)
+        .background(LinkTheme.canvas)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            handleDroppedMacFiles(providers: providers)
+            guard conn.isConnected else { return false }
+            dropFiles(providers)
             return true
         }
         .overlay {
             if isDropTargeted {
-                dropOverlay
+                RoundedRectangle(cornerRadius: LR.card)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .background(Color.accentColor.opacity(0.06))
+                    .overlay(Label("Drop to send files", systemImage: "arrow.down.doc"))
+                    .padding(LS.xxl)
             }
         }
     }
 
-    /// Quiet drop target: hairline accent stroke + faint tint. No glow, no heavy border.
-    private var dropOverlay: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: LR.card)
-                .fill(LinkTheme.accent.opacity(0.06))
-            RoundedRectangle(cornerRadius: LR.card)
-                .strokeBorder(LinkTheme.accent, lineWidth: 1.5)
-            Label("Drop files to send to \(conn.currentDirectoryPath)",
-                  systemImage: "arrow.down.doc")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(LinkTheme.accent)
-                .padding(.horizontal, LS.l)
-                .background(LinkTheme.surface)
-                .clipShape(Capsule())
-        }
-        .padding(LS.s)
+    private func openParent() {
+        let parent = (conn.currentDirectoryPath as NSString).deletingLastPathComponent
+        if !parent.isEmpty { conn.requestDirectoryListing(path: parent) }
     }
 
-    // MARK: Right — transfers
-    private var transfersPane: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Transfers")
-                .font(.headline)
-                .foregroundStyle(LinkTheme.textPrimary)
-                .padding(.horizontal, LS.m)
-                .padding(.top, LS.m)
-                .padding(.bottom, LS.s)
-
-            if conn.transfers.isEmpty {
-                EmptyStateView(
-                    icon: "arrow.left.arrow.right",
-                    title: "No transfers yet",
-                    message: "Drag files from Finder onto the storage pane to send them to Android."
-                )
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: LS.s) {
-                        ForEach(conn.transfers) { item in
-                            TransferRow(item: item)
-                        }
-                    }
-                    .padding(.horizontal, LS.m)
-                    .padding(.bottom, LS.m)
-                }
-            }
-        }
-        .frame(minWidth: 260, maxWidth: 320)
-        .background(LinkTheme.surface)
-        .overlay(
-            Rectangle().fill(LinkTheme.hairline).frame(width: 1)
-        )
-    }
-
-    // MARK: Helpers (behavior preserved from original)
-    private func pickMacFilesToSend() {
+    private func pickFiles() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        if panel.runModal() == .OK {
-            for url in panel.urls {
-                conn.sendFileToAndroid(fileURL: url, destinationFolder: conn.currentDirectoryPath)
-            }
-        }
+        guard panel.runModal() == .OK else { return }
+        panel.urls.forEach { conn.sendFileToAndroid(fileURL: $0, destinationFolder: conn.currentDirectoryPath) }
     }
 
-    private func handleDroppedMacFiles(providers: [NSItemProvider]) {
-        for provider in providers {
+    private func dropFiles(_ providers: [NSItemProvider]) {
+        providers.forEach { provider in
             provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                if let data = item as? Data,
-                   let url = URL(dataRepresentation: data, relativeTo: nil) {
-                    Task { @MainActor in
-                        ConnectionManager.shared.sendFileToAndroid(
-                            fileURL: url,
-                            destinationFolder: ConnectionManager.shared.currentDirectoryPath
-                        )
-                    }
+                guard let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                Task { @MainActor in
+                    ConnectionManager.shared.sendFileToAndroid(fileURL: url, destinationFolder: ConnectionManager.shared.currentDirectoryPath)
                 }
             }
         }
     }
 }
 
-// MARK: - File row: monochrome icons (no yellow folder / blue doc pair)
-struct FileRow: View {
-    let file: RemoteFileItem
+struct PhotosWorkspaceView: View {
     @ObservedObject private var conn = ConnectionManager.shared
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: file.isDirectory ? "folder" : "doc")
-                .font(.system(size: 15, weight: .regular))
-                .foregroundStyle(file.isDirectory ? LinkTheme.accent : LinkTheme.textTertiary)
-                .frame(width: 20)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(file.name)
-                    .font(.subheadline)
-                    .foregroundStyle(LinkTheme.textPrimary)
-                    .lineLimit(1)
-                if !file.isDirectory {
-                    Text(ByteCountFormatter.string(fromByteCount: file.sizeBytes, countStyle: .file))
-                        .font(.caption2)
-                        .foregroundStyle(LinkTheme.textTertiary)
-                }
+        VStack(spacing: 0) {
+            SectionHeader(title: "Photos", subtitle: "\(conn.remotePhotos.count) recent items from your Android gallery") {
+                Button("Refresh") { conn.requestPhotosList() }
+                    .disabled(!conn.isConnected)
             }
-
-            Spacer(minLength: LS.s)
-
-            if file.isDirectory {
-                Button("Open") {
-                    conn.requestDirectoryListing(path: file.path)
-                }
-                .buttonStyle(.quiet)
-                .controlSize(.small)
-            } else {
-                Button("Download") {
-                    conn.pullRemoteFileToMac(remotePath: file.path, fileName: file.name, revealInFinder: true)
-                }
-                .buttonStyle(.quiet)
-                .controlSize(.small)
-                .help("Download to ~/Downloads/LinkToMac and reveal in Finder")
-            }
-        }
-        .padding(.vertical, 3)
-    }
-}
-
-// MARK: - Transfer row: accent progress, neutral transport chip
-struct TransferRow: View {
-    let item: ActiveTransferItem
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: LS.xs) {
-            HStack(spacing: LS.s) {
-                Image(systemName: directionIcon)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(LinkTheme.textSecondary)
-                Text(item.fileName)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(LinkTheme.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: LS.s)
-                Text(item.transport)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(LinkTheme.textSecondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(LinkTheme.surfaceAlt)
-                    .clipShape(Capsule())
-            }
-            ProgressView(value: item.progress)
-                .tint(LinkTheme.accent)
-            HStack {
-                Text(item.direction)
-                Spacer()
-                Text(item.isCompleted ? "Completed" : "\(Int(item.progress * 100))%")
-                    .foregroundStyle(item.isCompleted ? LinkTheme.success : LinkTheme.textSecondary)
-            }
-            .font(.caption2)
-            .foregroundStyle(LinkTheme.textTertiary)
-        }
-        .padding(LS.m)
-        .background(LinkTheme.surfaceAlt.opacity(0.5))
-        .clipShape(RoundedRectangle(cornerRadius: LR.control))
-    }
-
-    private var directionIcon: String {
-        item.direction.contains("Sending") ? "arrow.up" : "arrow.down"
-    }
-}
-
-// MARK: - Photos workspace
-struct PhotosWorkspaceView: View {
-    @ObservedObject var conn = ConnectionManager.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SectionHeader(title: "Photos",
-                          subtitle: "\(conn.remotePhotos.count) recent items from your Android gallery") {
-                Button {
-                    conn.requestPhotosList()
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.quiet)
-            }
-
             if conn.remotePhotos.isEmpty {
                 EmptyStateView(
-                    icon: "photo",
+                    icon: "photo.on.rectangle.angled",
                     title: "No photos loaded",
-                    message: "Load your recent Android photos to browse and save them to Finder.",
-                    actionTitle: "Load recent photos"
-                ) {
-                    conn.requestPhotosList()
-                }
+                    message: conn.isConnected ? "Select Refresh to load recent photos from your phone." : "Connect your phone to browse its recent photos."
+                )
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: LS.m)],
-                              spacing: LS.m) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: LS.l)], spacing: LS.l) {
                         ForEach(conn.remotePhotos) { photo in
-                            PhotoCard(photo: photo)
+                            VStack(alignment: .leading, spacing: LS.s) {
+                                photoImage(photo)
+                                    .frame(height: 150)
+                                    .frame(maxWidth: .infinity)
+                                    .background(LinkTheme.surfaceAlt)
+                                    .clipShape(RoundedRectangle(cornerRadius: LR.row))
+                                Text(photo.name).font(.caption).lineLimit(1)
+                                HStack {
+                                    Text(photo.isVideo ? "Video" : "Photo")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("Save") {
+                                        conn.pullRemoteFileToMac(remotePath: photo.path, fileName: photo.name, revealInFinder: true)
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
+                            .padding(LS.m)
+                            .background(LinkTheme.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: LR.card))
+                            .overlay(RoundedRectangle(cornerRadius: LR.card).strokeBorder(LinkTheme.hairline))
                         }
                     }
-                    .padding(.horizontal, LS.xl)
-                    .padding(.bottom, LS.xl)
+                    .padding(.horizontal, LS.xxl)
+                    .padding(.bottom, LS.xxl)
                 }
             }
         }
         .background(LinkTheme.canvas)
     }
-}
 
-// MARK: - Photo card: hover-reveal save action
-struct PhotoCard: View {
-    let photo: RemotePhotoItem
-    @ObservedObject private var conn = ConnectionManager.shared
-    @LocalState private var isHovering: Bool = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: LS.xs) {
-            ZStack {
-                RoundedRectangle(cornerRadius: LR.control)
-                    .fill(LinkTheme.surfaceAlt)
-                    .frame(height: 120)
-
-                if let b64 = photo.thumbnailBase64,
-                   let data = Data(base64Encoded: b64),
-                   let img = NSImage(data: data) {
-                    Image(nsImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(height: 120)
-                        .clipped()
-                        .clipShape(RoundedRectangle(cornerRadius: LR.control))
-                } else {
-                    Image(systemName: photo.isVideo ? "video" : "photo")
-                        .font(.title2)
-                        .foregroundStyle(LinkTheme.textTertiary)
-                }
-
-                if isHovering {
-                    Button {
-                        conn.pullRemoteFileToMac(remotePath: photo.path, fileName: photo.name, revealInFinder: true)
-                    } label: {
-                        Label("Save", systemImage: "arrow.down.circle")
-                    }
-                    .buttonStyle(.primary)
-                    .controlSize(.small)
-                    .padding(6)
-                    .background(LinkTheme.surface)
-                    .clipShape(Capsule())
-                    .shadow(color: .black.opacity(0.15), radius: 4, y: 1)  // overlay affordance only
-                }
-            }
-            .onHover { isHovering = $0 }
-
-            Text(photo.name)
-                .font(.caption)
-                .foregroundStyle(LinkTheme.textSecondary)
-                .lineLimit(1)
+    @ViewBuilder
+    private func photoImage(_ photo: RemotePhotoItem) -> some View {
+        if let encoded = photo.thumbnailBase64,
+           let data = Data(base64Encoded: encoded),
+           let image = NSImage(data: data) {
+            Image(nsImage: image).resizable().scaledToFill().clipped()
+        } else {
+            Image(systemName: photo.isVideo ? "video" : "photo")
+                .font(.largeTitle).foregroundStyle(.secondary)
         }
-        .padding(LS.s)
-        .background(LinkTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: LR.card))
-        .overlay(
-            RoundedRectangle(cornerRadius: LR.card)
-                .strokeBorder(LinkTheme.hairline, lineWidth: 1)
-        )
     }
 }

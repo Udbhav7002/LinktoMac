@@ -1,7 +1,17 @@
+import java.util.Properties
+import java.io.FileInputStream
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.gms.google-services")
+}
+
+// Release signing lives outside version control (keystore/keystore.properties).
+// Falls back to the debug key when absent so clean checkouts still build.
+val keystoreProperties = Properties().apply {
+    val f = rootProject.file("keystore/keystore.properties")
+    if (f.exists()) load(FileInputStream(f))
 }
 
 android {
@@ -12,8 +22,19 @@ android {
         applicationId = "com.linktomac.android"
         minSdk = 29
         targetSdk = 34
-        versionCode = 164
-        versionName = "1.62.2"
+        versionCode = 166
+        versionName = "1.63"
+    }
+
+    signingConfigs {
+        create("release") {
+            if (keystoreProperties.isNotEmpty()) {
+                storeFile = rootProject.file(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+            }
+        }
     }
 
     buildFeatures {
@@ -22,7 +43,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (keystoreProperties.isNotEmpty())
+                signingConfigs.getByName("release")
+            else signingConfigs.getByName("debug")
         }
     }
     composeOptions {

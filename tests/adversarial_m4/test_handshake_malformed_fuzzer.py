@@ -165,7 +165,7 @@ def run_all():
         should_succeed=True,
         close_after=False,
         send_delay=0.005,
-        timeout=3.0,
+        timeout=8.0,  # generous: byte-by-byte delivery + possible machine load
     )
 
     # 6. Multi-Connection Rapid Fuzzer (25 rapid corrupt handshakes then valid)
@@ -190,14 +190,14 @@ def run_all():
     server_sock.close()
 
     # 7. 36-Byte Shared Secret Auth Token Malformed Fuzzer (Phase 9)
-    test_auth_token_fuzzer()
+    auth_token_fuzzer()
 
     print("\n===================================================================")
     print("  ALL HANDSHAKE PARSER ADVERSARIAL STRESS TESTS PASSED (100% PASS)  ")
     print("===================================================================")
 
 
-def test_auth_token_fuzzer():
+def auth_token_fuzzer():
     print("\n--- 7. 36-Byte Shared Secret Auth Token Malformed Fuzzer (Phase 9) ---")
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.bind(("127.0.0.1", 0))
@@ -285,6 +285,14 @@ def test_auth_token_fuzzer():
         except Exception:
             proc.kill()
 
+
+
+def test_m4_handshake_fuzzer_full_suite():
+    """Pytest entry: runs the complete M4 handshake adversarial suite."""
+    if not CLIENT_BIN.exists():
+        import pytest
+        pytest.skip(f"mirror_client not built at {CLIENT_BIN}")
+    run_all()
 
 
 if __name__ == "__main__":

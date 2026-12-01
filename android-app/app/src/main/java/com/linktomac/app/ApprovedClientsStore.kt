@@ -32,6 +32,8 @@ object ApprovedClientsStore {
     /**
      * Determines whether a client IP is authorized to connect.
      * Loopback addresses are always auto-authorized.
+     * LAN/WAN clients require explicit user approval (pairing prompt,
+     * QR pairing flow, or Firestore session pre-authorization).
      */
     fun isAuthorized(clientAddress: String): Boolean {
         val normalized = normalizeAddress(clientAddress)
@@ -39,14 +41,7 @@ object ApprovedClientsStore {
         if (isLoopback(normalized)) {
             return true
         }
-        if (inMemoryApproved.contains(normalized)) {
-            return true
-        }
-        // Auto-authorize devices on the same local private Wi-Fi subnet for frictionless mirroring
-        if (isPrivateSubnet(normalized)) {
-            return true
-        }
-        return false
+        return inMemoryApproved.contains(normalized)
     }
 
     fun approveClient(context: Context?, clientAddress: String) {
@@ -105,14 +100,5 @@ object ApprovedClientsStore {
             || address == "localhost"
             || address.startsWith("127.")
             || address == "::ffff:127.0.0.1"
-    }
-
-    private fun isPrivateSubnet(address: String): Boolean {
-        return address.startsWith("192.168.")
-            || address.startsWith("10.")
-            || (address.startsWith("172.") && try {
-                val second = address.split(".")[1].toInt()
-                second in 16..31
-            } catch (_: Exception) { false })
     }
 }

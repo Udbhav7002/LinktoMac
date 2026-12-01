@@ -1,17 +1,21 @@
 package com.linktomac.android
 
 import android.annotation.SuppressLint
-import android.content.*
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
 import android.provider.ContactsContract
 import android.provider.Telephony
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
-import android.telephony.TelephonyManager
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 
 object SmsContactsCallBridge {
+
+    private const val TAG = "SmsContactsCallBridge"
 
     @SuppressLint("Range")
     fun syncSmsAndContactsToMac(context: Context) {
@@ -46,7 +50,15 @@ object SmsContactsCallBridge {
                     }
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            // Permission-denied must degrade to an EMPTY-but-valid snapshot,
+            // and tell the user why the Mac side looks empty.
+            Log.w(TAG, "Contacts query failed: ${e.message}")
+            if (e is SecurityException) {
+                LinkConnectionService.statusMessage =
+                    StatusCatalog.S.PERMISSION_CONTACTS
+            }
+        }
 
         // 2. Load Recent SMS Messages & Group by Address
         val threadsMap = linkedMapOf<String, MutableList<JSONObject>>()
@@ -81,7 +93,13 @@ object SmsContactsCallBridge {
                     threadsMap.getOrPut(addr) { mutableListOf() }.add(0, msgJson)
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "SMS query failed: ${e.message}")
+            if (e is SecurityException) {
+                LinkConnectionService.statusMessage =
+                    StatusCatalog.S.PERMISSION_SMS
+            }
+        }
 
         val threadsArray = JSONArray()
         for ((addr, messages) in threadsMap) {
@@ -104,11 +122,31 @@ object SmsContactsCallBridge {
         LinkConnectionService.instance?.sendRawFrame(frame)
     }
 
-    fun sendSms(context: Context, address: String, body: String) {
+    fun sendSms(context: Context, address: String, body: String, msgId: String = "") {
         try {
             val smsManager = context.getSystemService(SmsManager::class.java)
             smsManager.sendTextMessage(address, null, body, null, null)
-        } catch (_: Exception) {}
+            // T11 (Mac fixlist): the Mac's optimistic bubble stays "Sending…"
+            // until a verdict arrives keyed by its msgId.
+            if (msgId.isNotEmpty()) {
+                LinkConnectionService.instance?.sendRawFrame(WireProtocol.packJson(
+                    type = "SMS_SENT",
+                    payloadMap = mapOf("msgId" to msgId)
+                ))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "SMS send to $address failed: ${e.message}")
+            // Raw exception text (radio state, invalid numbers) must never
+            // reach the status line — map to one honest, jargon-free line.
+            LinkConnectionService.statusMessage =
+                StatusCatalog.smsFailure(e.message ?: e.javaClass.simpleName)
+            if (msgId.isNotEmpty()) {
+                LinkConnectionService.instance?.sendRawFrame(WireProtocol.packJson(
+                    type = "SMS_FAILED",
+                    payloadMap = mapOf("msgId" to msgId)
+                ))
+            }
+        }
     }
 
     // MARK: - Call Controls (Cellular Audio Remains on Phone)
@@ -133,31 +171,25 @@ object SmsContactsCallBridge {
                         context.startActivity(callIntent)
                     }
                 }
+                "MUTE" -> toggleCallMute(context)
+                else -> Log.i(TAG, "Ignoring unknown call action '$action'")
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "Call action '$action' failed: ${e.message}")
+            LinkConnectionService.statusMessage =
+                StatusCatalog.S.PERMISSION_PHONE
+        }
     }
 
-    fun registerCallStateReceiver(context: Context) {
-        val filter = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
-        context.registerReceiver(object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                val stateStr = intent?.getStringExtra(TelephonyManager.EXTRA_STATE) ?: return
-                val incomingNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER) ?: "Cellular Call"
-                val mappedState = when (stateStr) {
-                    TelephonyManager.EXTRA_STATE_RINGING -> "RINGING"
-                    TelephonyManager.EXTRA_STATE_OFFHOOK -> "OFFHOOK"
-                    else -> "IDLE"
-                }
-                val frame = WireProtocol.packJson(
-                    type = "CALL_STATE",
-                    payloadMap = mapOf(
-                        "state" to mappedState,
-                        "number" to incomingNumber,
-                        "contactName" to incomingNumber
-                    )
-                )
-                LinkConnectionService.instance?.sendRawFrame(frame)
-            }
-        }, filter)
+    /** Mac-side call HUD mute toggle. TelecomManager.setMuted was removed from
+     *  recent SDKs and is system-only anyway, so toggle the microphone mute
+     *  the dialer respects (best effort, logged when unavailable). */
+    private fun toggleCallMute(context: Context) {
+        try {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioManager.isMicrophoneMute = !audioManager.isMicrophoneMute
+        } catch (e: Exception) {
+            Log.w(TAG, "Call mute failed: ${e.message}")
+        }
     }
 }

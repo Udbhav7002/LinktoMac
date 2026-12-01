@@ -1,0 +1,36 @@
+<!-- LinkToMac brand mark: a laptop display and a phone, side by side.
+     Clean 1.7dp geometric outline, tinted at usage. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Laptop display -->
+    <path
+        android:pathData="M4.6,4.5 H12.9 A1.6,1.6 0 0 1 14.5,6.1 V12.4 A1.6,1.6 0 0 1 12.9,14 H4.6 A1.6,1.6 0 0 1 3,12.4 V6.1 A1.6,1.6 0 0 1 4.6,4.5 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.7"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- Laptop base hint -->
+    <path
+        android:pathData="M4.6,17 H10"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.7"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- Phone -->
+    <path
+        android:pathData="M16.6,8.3 H19.4 A1.8,1.8 0 0 1 21.2,10.1 V17.7 A1.8,1.8 0 0 1 19.4,19.5 H16.6 A1.8,1.8 0 0 1 14.8,17.7 V10.1 A1.8,1.8 0 0 1 16.6,8.3 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.7"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- Connection: short link between the two devices -->
+    <path
+        android:pathData="M14.5,14.9 L16,13.9"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="1.7"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+</vector>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Override the zxing library's stock viewfinder palette: brand-accent
+         laser instead of red, darker mask for contrast, green hit points. -->
+    <color name="zxing_viewfinder_laser">#FF0A84FF</color>
+    <color name="zxing_custom_viewfinder_laser">#FF0A84FF</color>
+    <color name="zxing_viewfinder_mask">#B3000000</color>
+    <color name="zxing_custom_viewfinder_mask">#B3000000</color>
+    <color name="zxing_possible_result_points">#FF30D158</color>
+</resources>

@@ -15,23 +15,19 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install System Dependencies
-        run: brew install cmake ffmpeg sdl2
-
-      - name: Install Python Dependencies
-        run: pip install pywebview pyinstaller zeroconf cryptography pyobjc-framework-Cocoa rumps
-
-      - name: Build macOS App
-        run: ./build_mac_app.sh
+      # The released Mac app is the native SwiftUI client in allcode/LinkToMac-macOS.
+      # It pairs with the allcode/LinkToMac-Android APK published by build-android.yml
+      # (Mac listens on 54921; the Android app connects as client). The Python
+      # orchestrator in ./build_mac_app.sh belongs to the legacy native-client stack
+      # and must not be published as the LinkToMac.dmg release asset.
+      - name: Build macOS App (SwiftUI)
+        run: |
+          cd allcode/LinkToMac-macOS
+          ./build_mac_app.sh
 
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/LinktoMac.dmg
+          files: dist/LinkToMac.dmg
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black"
+    android:keepScreenOn="true">
+
+    <com.journeyapps.barcodescanner.DecoratedBarcodeView
+        android:id="@+id/zxing_barcode_scanner"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:zxing_preview_scaling_strategy="centerCrop"
+        app:zxing_use_texture_view="false" />
+
+    <!-- Matte viewfinder: dimmed mask + corner brackets. (The library's own
+         ViewfinderView graphics are invisible with a full-bleed centerCrop
+         preview — framing rect == view — and its laser reads as neon.) -->
+    <com.linktomac.android.ScanReticleView
+        android:id="@+id/scan_reticle"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no" />
+
+    <ImageButton
+        android:id="@+id/close_button"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="top|start"
+        android:layout_margin="20dp"
+        android:background="@drawable/bg_scan_chip"
+        android:src="@drawable/ic_close"
+        android:tint="@android:color/white"
+        android:contentDescription="Close scanner" />
+
+    <ImageButton
+        android:id="@+id/torch_button"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="top|end"
+        android:layout_margin="20dp"
+        android:background="@drawable/bg_scan_chip"
+        android:src="@drawable/ic_torch_off"
+        android:tint="@android:color/white"
+        android:contentDescription="Toggle flashlight" />
+
+    <TextView
+        android:id="@+id/prompt_text"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="40dp"
+        android:background="@drawable/bg_scan_chip"
+        android:paddingHorizontal="18dp"
+        android:paddingVertical="10dp"
+        android:text="Scan the LinkToMac QR code on your Mac"
+        android:textColor="#F5F5F7"
+        android:textSize="14sp"
+        android:maxWidth="320dp"
+        android:gravity="center" />
+</FrameLayout>

@@ -528,3 +528,82 @@ To independently reproduce the build results and verify the audit findings:
 
 ### 6.2 Audit Conclusion Statement
 LinktoMac represents an advanced, feature-rich multi-device continuity system. Upon resolution of the **Phase 1 Transport & Port Standardization** and **Phase 2 Android Lifecycle Resilience** items, LinktoMac will be fully qualified for Production Release Certification.
+
+---
+
+## 7. Re-Audit & Remediation Log (October 23, 2026 — Production Hardening Pass)
+
+This section records the verification and remediation of the blockers identified in
+sections 1–6, performed against the tree at commit `cdbb86a` (post v1.63 tri-mode work).
+
+### 7.1 Blocker Status After Remediation
+
+| # | Original Blocker | Status | Resolution |
+| :-: | :--- | :---: | :--- |
+| 1 | LAN auto-approval bypass in `ApprovedClientsStore.kt` (16 failing tests) | **FIXED** | Removed `isPrivateSubnet()` auto-authorization from `isAuthorized()`; loopback remains auto-approved; LAN/WAN clients require the pairing prompt, QR pairing flow, or Firestore session pre-authorization. Unit suite: **107/107 pass** (was 91/107). |
+| 2 | Doze-mode CPU/Wi-Fi starvation (no WakeLock/WifiLock) | **FIXED** | `MirrorService` (android-app) and `LinkConnectionService` (allcode app) now hold `PARTIAL_WAKE_LOCK` + `WIFI_MODE_FULL_HIGH_PERF` WifiLock for the service lifetime; `WAKE_LOCK` permission added to both manifests. |
+| 3 | Framing desynchronization (unbounded frame length) | **FIXED** | Mac `ConnectionManager.processReceiveBuffer` caps payload at 16 MiB, decodes the length word alignment-safely, and drops the connection on violation. Android `LinkConnectionService.readLoop` enforces the same 16 MiB cap and now **tears down** on out-of-range lengths (previously it `continue`d, permanently desynchronizing the stream). |
+| 4 | Architecture inversion in the release pipeline | **FIXED (pipeline)** | Root cause: `build-mac.yml` published the Python orchestrator DMG while `build-android.yml` ships the allcode Compose APK — the two released artifacts cannot talk to each other (orchestrator never listens on 54921; allcode app is a client of the Swift app). `build-mac.yml` now builds and publishes `allcode/LinkToMac-macOS` (SwiftUI) `LinkToMac.dmg`, which pairs with the shipped APK. The orchestrator remains a developer/legacy-stack artifact via `build.yml`. Full stack merge is deferred by design: the shipped pair is the allcode pair. |
+
+### 7.2 Additional Defects Found & Fixed (beyond the original audit)
+
+1. **Pinggy endpoint parser — split-packet parsing** (`PinggyTunnelManager.handleIncomingOutput`):
+   parsed only the newest stdout chunk, so an endpoint URL split across pipe reads
+   (`run.ping` \| `gy-free.link:46119`) produced a corrupted host or a miss. Now parses
+   the accumulated (bounded, 16 KiB) line buffer.
+2. **Pinggy tunnel — connect-cancel leak**: `stopTunnelInternal()` never cleared
+   `isConnecting`, so a user-initiated stop during connection caused
+   `handleProcessExited` to respawn ssh against the next target after cancellation.
+   Fixed by clearing the flag and capturing pre-stop state (`wasConnecting`) for the
+   legitimate target-fallback path.
+3. **Pinggy tunnel — no restart after system sleep/wake**: `onSleep` cleared
+   `isRunning`, making the `didWake` guard (`if isRunning`) unreachable. A
+   `shouldRestartOnWake` flag now restores tunnels that were live before sleep.
+4. **Pinggy endpoint parser — banner collision** (found by testing the real source,
+   not the harness copy): a banner line like `Connected to free.pinggy.io:443 via SSH`
+   hijacked extraction (first regex match wins). The parser now prefers a
+   `tcp://`-prefixed match when one exists.
+5. **Pinggy endpoint parser — silent port truncation**: `:100000` matched 5 digits
+   (`10000`) and was accepted. The regex now carries a `(?!\d)` lookahead.
+6. **ANSI stripper gaps**: `ESC 7`/`ESC 8` (DECSC/DECRC) and charset designations
+   (`ESC ( B`) were not stripped. Strip pattern extended.
+7. **Tap coordinate letterbox drift** (`MirrorCameraView`): taps were normalized
+   against the container while the video is `scaledToFit`-letterboxed. Now normalized
+   against the aspect-fitted video rect (using reported Android screen dimensions,
+   falling back to the frame aspect).
+8. **Untracked adversarial harness** `tests/adversarial_m1/test_pinggy_tunnel_adversarial.swift`
+   embedded a *copy* of the buggy logic and could never fail post-fix. It now mirrors
+   the fixed implementation, and a new **regression suite compiled against the real
+   source** (`tests/swift/pinggy_parser_regression.swift`, runner
+   `scripts/run_swift_tests.sh`, `make test-swift`) exercises the shipping code:
+   32/32 pass; harness 41/41 pass.
+
+### 7.3 Verification Matrix (all run post-fix on this tree)
+
+| Suite | Command | Result |
+| :--- | :--- | :--- |
+| android-app unit tests | `cd android-app && ./gradlew testDebugUnitTest` | **107/107 pass** |
+| allcode Android unit tests | `cd allcode/LinkToMac-Android && ./gradlew testDebugUnitTest` | pass |
+| Swift parser regression (real source) | `make test-swift` | **32/32 pass** |
+| Pinggy adversarial harness | `make test-swift` | **41/41 pass** |
+| Orchestrator pytest | `cd orchestrator && python3 -m pytest -q` | **51 passed, 1 skipped** |
+| Native M1 stress | `bash tests/adversarial_native/run_all_m1_stress_tests.sh` | all pass |
+| Native M2 stress | `bash tests/adversarial_native/run_all_m2_stress_tests.sh` | all pass |
+| Swift package build | `cd allcode/LinkToMac-macOS && swift build` | success |
+| Mac DMG (release path) | `cd allcode/LinkToMac-macOS && ./build_mac_app.sh` | success |
+| allcode release APK | `cd allcode/LinkToMac-Android && ./gradlew assembleRelease` | success |
+| android-server jar | `cd android-server && ./gradlew jar` | success |
+
+### 7.4 Version Alignment
+
+All shipped components aligned to **v1.63**: `Info.plist` 1.63/163, allcode Android
+`versionName 1.63` / `versionCode 165`, Swift build script banner. Next release tag: `v1.63`.
+
+### 7.5 Remaining Known Limitations (accepted for GA)
+
+- In-app mirroring on the allcode pair is software JPEG (~15–20 FPS); hardware 60 FPS
+  HEVC remains available via the native-client/scrcpy path (legacy stack).
+- Legacy stack (orchestrator + android-app + native-client) and the shipped allcode pair
+  remain separate codebases; the release pipeline now ships only the allcode pair.
+- Mac app is ad-hoc signed; notarization requires an Apple Developer ID (workflow hook
+  exists in `build.yml`).

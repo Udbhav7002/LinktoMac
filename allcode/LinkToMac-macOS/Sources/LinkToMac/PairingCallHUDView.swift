@@ -1,384 +1,261 @@
 import SwiftUI
 import CoreImage.CIFilterBuiltins
 
-// MARK: - Pairing Mode Enum
 enum PairingMode: String, CaseIterable, Identifiable {
-    case local = "Local Wi-Fi"
-    case remote = "Remote Relay (Anywhere)"
-
+    case local = "Local network"
+    case remote = "Remote relay"
     var id: String { rawValue }
-
-    var icon: String {
-        switch self {
-        case .local:  return "wifi"
-        case .remote: return "globe"
-        }
-    }
 }
 
-// MARK: - Pairing: QR card + connection facts + USB bridge
 struct PairingQRSetupView: View {
-    @ObservedObject var conn = ConnectionManager.shared
-    @ObservedObject var tunnel = PinggyTunnelManager.shared
-    @ObservedObject var adb = ADBBridge.shared
-    @LocalState private var selectedMode: PairingMode = .local
+    @ObservedObject private var conn = ConnectionManager.shared
+    @ObservedObject private var tunnel = PinggyTunnelManager.shared
+    @ObservedObject private var adb = ADBBridge.shared
+    @LocalState private var mode: PairingMode = .local
+    @LocalState private var qrImage: NSImage?
+    @LocalState private var showHelp = false
 
     private static let qrContext = CIContext()
 
-    /// Remote relay is ready when the tunnel process is running, host is known, and a non-zero port is parsed.
-    var isRemoteReady: Bool {
-        tunnel.isRunning && (tunnel.publicPort ?? 0) > 0 && !(tunnel.publicHost ?? "").isEmpty
-    }
-
-    /// JSON Payload conforming strictly to LinkToMac pairing specification.
-    var qrPayloadString: String {
-        let macName = Host.current().localizedName ?? "Mac"
-        let host: String
-        let port: Int
-        var mode: String? = nil
-
-        switch selectedMode {
-        case .local:
-            host = conn.localIPAddress
-            port = Int(conn.listenPort)
-        case .remote:
-            host = tunnel.publicHost ?? ""
-            port = tunnel.publicPort ?? 0
-            mode = "remote"
-        }
-
-        var dict: [String: Any] = [
-            "host": host,
-            "port": port,
-            "token": conn.pairingToken,
-            "macName": macName
-        ]
-        if let mode = mode {
-            dict["mode"] = mode
-        }
-
-        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
-           let str = String(data: data, encoding: .utf8) {
-            return str
-        }
-
-        // Fallback string interpolation if JSONSerialization fails
-        if let mode = mode {
-            return "{\"host\":\"\(host)\",\"port\":\(port),\"token\":\"\(conn.pairingToken)\",\"macName\":\"\(macName)\",\"mode\":\"\(mode)\"}"
-        } else {
-            return "{\"host\":\"\(host)\",\"port\":\(port),\"token\":\"\(conn.pairingToken)\",\"macName\":\"\(macName)\"}"
-        }
-    }
-
     var body: some View {
         ScrollView {
-            VStack(spacing: LS.xl) {
-                SectionHeader(
-                    title: "Pair your Android",
-                    subtitle: "Scan once in the LinkToMac Android app — or plug in a USB cable."
-                ) {}
+            VStack(alignment: .leading, spacing: LS.xl) {
+                SectionHeader(title: "Pair your Android", subtitle: "Install LinkToMac on your phone, choose a connection method, then scan the QR code")
 
-                modeSelector
-                    .frame(maxWidth: 940, alignment: .leading)
-                    .padding(.horizontal, LS.xl)
+                Picker("Connection method", selection: $mode) {
+                    ForEach(PairingMode.allCases) { item in
+                        Text(item.rawValue).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 430)
+                .onChange(of: mode) { newMode in
+                    if newMode == .remote && !tunnel.isRunning && !tunnel.isConnecting {
+                        tunnel.startTunnel()
+                    }
+                }
 
                 HStack(alignment: .top, spacing: LS.xl) {
                     qrCard
-                    connectionFacts
+                    instructions
                 }
-                .frame(maxWidth: 940, alignment: .leading)
-                .padding(.horizontal, LS.xl)
+
+                if mode == .remote {
+                    MacCard { RelayStatusRow(tunnel: tunnel) }
+                }
+
+                MacCard {
+                    HStack(spacing: LS.m) {
+                        Image(systemName: "cable.connector")
+                            .foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: LS.xs) {
+                            Text("Prefer USB?").font(.headline)
+                            Text(usbStatus)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Button("Check again") {
+                            conn.localIPAddress = ConnectionManager.detectLocalIPAddress() ?? "127.0.0.1"
+                            conn.startServer()
+                            adb.pollUSBDevices()
+                        }
+                    }
+                }
+
+                DisclosureGroup("Connection help", isExpanded: $showHelp) {
+                    VStack(alignment: .leading, spacing: LS.m) {
+                        helpRow("1", "Allow local network access", "On macOS, open Privacy & Security → Local Network and enable LinkToMac.")
+                        Button("Open Privacy & Security Settings") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        helpRow("2", "Use the same Wi-Fi", "Guest networks and access-point isolation can block device-to-device connections.")
+                        helpRow("3", "Check your firewall", "Allow incoming LinkToMac connections on port \(conn.listenPort), or use USB instead.")
+                    }
+                    .padding(.top, LS.m)
+                }
+                .linkCard()
             }
+            .padding(.horizontal, LS.xxl)
             .padding(.bottom, LS.xxl)
+            .frame(maxWidth: 1000)
         }
         .background(LinkTheme.canvas)
-    }
-
-    // MARK: - Mode Selector Bar (Quiet Segmented Control)
-    private var modeSelector: some View {
-        HStack(spacing: 2) {
-            ForEach(PairingMode.allCases) { mode in
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        selectedMode = mode
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: mode.icon)
-                            .font(.system(size: 13, weight: .medium))
-                        Text(mode.rawValue)
-                            .font(.subheadline.weight(selectedMode == mode ? .semibold : .regular))
-                    }
-                    .foregroundStyle(selectedMode == mode ? LinkTheme.textPrimary : LinkTheme.textSecondary)
-                    .padding(.horizontal, LS.m)
-                    .padding(.vertical, 7)
-                    .background(selectedMode == mode ? LinkTheme.surface : Color.clear)
-                    .clipShape(RoundedRectangle(cornerRadius: LR.control - 2))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: LR.control - 2)
-                            .strokeBorder(selectedMode == mode ? LinkTheme.hairline : Color.clear, lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
+        .task(id: qrPayload) {
+            qrImage = canShowQR ? Self.makeQR(qrPayload) : nil
         }
-        .padding(3)
-        .background(LinkTheme.surfaceAlt)
-        .clipShape(RoundedRectangle(cornerRadius: LR.control))
     }
 
-    // MARK: - QR Card
+    private var isRemoteReady: Bool {
+        tunnel.isRunning && !(tunnel.publicHost ?? "").isEmpty && (tunnel.publicPort ?? 0) > 0
+    }
+
+    private var canShowQR: Bool {
+        mode == .local || isRemoteReady
+    }
+
+    private var qrPayload: String {
+        let host = mode == .local ? conn.localIPAddress : (tunnel.publicHost ?? "")
+        let port = mode == .local ? Int(conn.listenPort) : (tunnel.publicPort ?? 0)
+        var object: [String: Any] = [
+            "host": host,
+            "port": port,
+            "token": conn.pairingToken,
+            "macName": Host.current().localizedName ?? "Mac",
+        ]
+        if mode == .remote { object["mode"] = "remote" }
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
     private var qrCard: some View {
-        VStack(spacing: LS.m) {
-            if selectedMode == .remote && !isRemoteReady {
-                remoteUnavailableCard
-            } else if let qrImg = generateQRCode(from: qrPayloadString) {
-                Image(nsImage: qrImg)
-                    .interpolation(.none)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 196, height: 196)
-                    .padding(LS.m)
-                    .background(Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: LR.control))
-
-                HStack(spacing: 6) {
-                    StatusDot(state: selectedMode == .remote ? (isRemoteReady ? .connected : .waiting) : .connected)
-                    Text(selectedMode == .remote ? "Scan from anywhere (WAN)" : "Scan on local Wi-Fi")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(LinkTheme.textSecondary)
-                }
-            } else {
-                Text("Generating QR Code...")
-                    .font(.caption)
-                    .foregroundStyle(LinkTheme.textTertiary)
-                    .frame(width: 196, height: 196)
-            }
-
-            Text(selectedMode == .remote
-                 ? "Traverses cellular networks & firewalls via Pinggy reverse tunnel."
-                 : "Scan with the LinkToMac Android app while on the same network.")
-                .font(.caption2)
-                .foregroundStyle(LinkTheme.textTertiary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 220)
-        }
-        .linkCard(padding: LS.l)
-    }
-
-    // MARK: - Remote Unavailable / Connecting Placeholder Card
-    private var remoteUnavailableCard: some View {
-        VStack(spacing: LS.m) {
-            ZStack {
-                RoundedRectangle(cornerRadius: LR.control)
-                    .fill(LinkTheme.surfaceAlt)
-                    .frame(width: 196, height: 196)
-
-                if tunnel.isRunning && (tunnel.publicPort ?? 0) == 0 {
-                    VStack(spacing: LS.s) {
-                        ProgressView()
-                            .controlSize(.regular)
-                        Text("Negotiating tunnel...")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(LinkTheme.textSecondary)
-                    }
+        MacCard {
+            VStack(spacing: LS.m) {
+                if let qrImage, canShowQR {
+                    Image(nsImage: qrImage)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 230, height: 230)
+                        .padding(LS.m)
+                        .background(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: LR.row))
+                    Text(mode == .local ? "Scan on this Wi-Fi network" : "Scan from any network")
+                        .font(.callout.weight(.medium))
                 } else {
-                    VStack(spacing: LS.s) {
-                        Image(systemName: "globe.badge.chevron.backward")
-                            .font(.system(size: 32, weight: .light))
-                            .foregroundStyle(LinkTheme.textTertiary)
-                        Text("Relay Offline")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(LinkTheme.textSecondary)
-                        Button("Start Relay") {
-                            tunnel.startTunnel()
+                    VStack(spacing: LS.m) {
+                        if tunnel.isConnecting {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "globe")
+                                .font(.system(size: 34))
+                                .foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.primary)
+                        Text(tunnel.isConnecting ? "Starting remote relay…" : "Start the remote relay to create a QR code")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        if !tunnel.isConnecting {
+                            Button("Start remote relay") { tunnel.startTunnel() }
+                                .buttonStyle(.borderedProminent)
+                        }
                     }
-                    .padding(LS.m)
+                    .frame(width: 230, height: 230)
+                }
+                if let error = conn.serverError, mode == .local {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(LinkTheme.danger)
+                        .multilineTextAlignment(.center)
                 }
             }
+            .frame(maxWidth: .infinity)
         }
+        .frame(width: 310)
     }
 
-    // MARK: - Connection Facts
-    private var connectionFacts: some View {
-        VStack(alignment: .leading, spacing: LS.l) {
-            if selectedMode == .local {
-                localWiFiFacts
-            } else {
-                remoteRelayFacts
-            }
-
-            HairlineDivider()
-
-            usbBridgeFacts
-        }
-        .linkCard(padding: LS.l)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    // MARK: Local Wi-Fi Facts
-    private var localWiFiFacts: some View {
-        VStack(alignment: .leading, spacing: LS.m) {
-            Label("Local Wi-Fi", systemImage: "wifi")
-                .font(.headline)
-                .foregroundStyle(LinkTheme.textPrimary)
-            MonoValue(label: "Mac address", value: conn.localIPAddress)
-            MonoValue(label: "Port", value: "\(conn.listenPort)")
-            MonoValue(label: "Pairing token", value: conn.pairingToken, prominent: true)
-        }
-    }
-
-    // MARK: Remote Relay Facts
-    private var remoteRelayFacts: some View {
-        VStack(alignment: .leading, spacing: LS.m) {
-            HStack {
-                Label("Remote WAN Relay", systemImage: "globe")
-                    .font(.headline)
-                    .foregroundStyle(LinkTheme.textPrimary)
-                Spacer()
-                HStack(spacing: 6) {
-                    StatusDot(state: isRemoteReady ? .connected : (tunnel.isRunning ? .waiting : .disconnected))
-                    Text(isRemoteReady ? "Active" : (tunnel.isRunning ? "Connecting" : "Offline"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(isRemoteReady ? LinkTheme.success : (tunnel.isRunning ? LinkTheme.warning : LinkTheme.textSecondary))
-                }
-            }
-
-            if isRemoteReady {
-                MonoValue(label: "Relay host", value: tunnel.publicHost ?? "a.pinggy.io")
-                MonoValue(label: "Relay port", value: "\(tunnel.publicPort ?? 0)")
-                MonoValue(label: "Forwarded port", value: "\(conn.listenPort) (local)")
-                MonoValue(label: "Pairing token", value: conn.pairingToken, prominent: true)
-            } else {
-                Text(tunnel.statusMessage)
+    private var instructions: some View {
+        MacCard {
+            VStack(alignment: .leading, spacing: LS.l) {
+                Text(mode == .local ? "Connect locally" : "Connect over the internet")
+                    .font(.title3.bold())
+                instruction("1", "Open LinkToMac on Android", "Tap Connect to Mac, then choose Scan QR code.")
+                instruction("2", "Scan and approve", "Point the phone camera at this code. Accept the pairing request if macOS asks.")
+                instruction("3", "Keep permissions focused", "Enable only the Android features you want to use on this Mac.")
+                Divider()
+                LabeledContent("Mac address", value: mode == .local ? conn.localIPAddress : (tunnel.publicHost ?? "Starting…"))
                     .font(.caption)
-                    .foregroundStyle(LinkTheme.textSecondary)
-            }
-
-            HStack(spacing: LS.s) {
-                if tunnel.isRunning {
-                    Button("Stop Remote Relay") {
-                        tunnel.stopTunnel()
-                    }
-                    .buttonStyle(.quietDanger)
-                } else {
-                    Button("Start Remote Relay") {
-                        tunnel.startTunnel()
-                    }
-                    .buttonStyle(.primary)
+                LabeledContent("Port", value: "\(mode == .local ? Int(conn.listenPort) : (tunnel.publicPort ?? 0))")
+                    .font(.caption)
+                if mode == .remote {
+                    Text("Remote traffic passes through Pinggy. Turn off the relay when you no longer need it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .padding(.top, 2)
         }
     }
 
-    // MARK: USB Bridge Facts
-    private var usbBridgeFacts: some View {
-        VStack(alignment: .leading, spacing: LS.m) {
-            Label("USB bridge", systemImage: "cable.connector")
-                .font(.headline)
-                .foregroundStyle(LinkTheme.textPrimary)
+    private var usbStatus: String {
+        if adb.isUSBDeviceConnected {
+            return "\(adb.usbSerial) is connected. Open LinkToMac on the phone and choose Connect over USB."
+        }
+        if !adb.isAdbAvailable {
+            return "Android platform-tools (adb) is not installed. Install it to enable USB pairing."
+        }
+        return "Connect your phone with a data cable and enable USB debugging in Android Developer options."
+    }
 
-            HStack(spacing: LS.s) {
-                StatusDot(state: adb.isUSBDeviceConnected ? .connected : .disconnected)
-                Text(adb.isUSBDeviceConnected
-                     ? "Phone detected"
-                     : "No USB phone detected")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(LinkTheme.textPrimary)
-                if adb.isUSBDeviceConnected {
-                    Text(adb.usbSerial)
-                        .font(.caption2.monospaced() as Font)
-                        .foregroundStyle(LinkTheme.textTertiary)
-                        .lineLimit(1)
-                }
+    private func instruction(_ number: String, _ title: String, _ body: String) -> some View {
+        HStack(alignment: .top, spacing: LS.m) {
+            Text(number)
+                .font(.caption.bold())
+                .frame(width: 24, height: 24)
+                .background(Color.accentColor.opacity(0.12))
+                .clipShape(Circle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(body).font(.callout).foregroundStyle(.secondary)
             }
-
-            Text("With USB debugging on, port 54921 is bridged automatically for zero-latency transfers and screen-off mirroring.")
-                .font(.caption)
-                .foregroundStyle(LinkTheme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button("Refresh network & USB") {
-                conn.localIPAddress = ConnectionManager.detectLocalIPAddress() ?? "127.0.0.1"
-                conn.startServer()
-                adb.pollUSBDevices()
-            }
-            .buttonStyle(.quiet)
         }
     }
 
-    // MARK: QR generation via CIFilter
-    private func generateQRCode(from string: String) -> NSImage? {
+    private func helpRow(_ number: String, _ title: String, _ body: String) -> some View {
+        HStack(alignment: .top, spacing: LS.m) {
+            Text(number).font(.caption.bold()).frame(width: 20)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(body).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private static func makeQR(_ string: String) -> NSImage? {
         guard !string.isEmpty else { return nil }
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(string.utf8)
         filter.correctionLevel = "M"
-        guard let outputImage = filter.outputImage else { return nil }
-        let transformed = outputImage.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
-        guard let cgImg = Self.qrContext.createCGImage(transformed, from: transformed.extent) else { return nil }
-        return NSImage(cgImage: cgImg, size: NSSize(width: 220, height: 220))
+        guard let output = filter.outputImage else { return nil }
+        let transformed = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+        guard let image = qrContext.createCGImage(transformed, from: transformed.extent) else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: 230, height: 230))
     }
 }
 
-// MARK: - Floating incoming call HUD (Preserved Exactly)
 struct IncomingCallHUDView: View {
-    @ObservedObject var conn = ConnectionManager.shared
+    @ObservedObject private var conn = ConnectionManager.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: LS.m) {
-            HStack(spacing: LS.m) {
-                Image(systemName: "phone.down.waves.left.and.right")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(LinkTheme.accent)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(conn.callState.state == "RINGING"
-                         ? "Incoming call"
-                         : "Active call · audio on phone")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(LinkTheme.textSecondary)
-                    Text(conn.callState.contactName)
-                        .font(.headline)
-                        .foregroundStyle(LinkTheme.textPrimary)
-                    Text(conn.callState.phoneNumber)
-                        .font(.caption)
-                        .foregroundStyle(LinkTheme.textSecondary)
-                }
+        VStack(alignment: .leading, spacing: LS.xl) {
+            Label(conn.callState.state == "RINGING" ? "Incoming call" : "Call in progress", systemImage: "phone.fill")
+                .font(.title2.bold())
+            VStack(alignment: .leading, spacing: LS.xs) {
+                Text(conn.callState.contactName).font(.title3)
+                Text(conn.callState.phoneNumber).foregroundStyle(.secondary)
+                Text("Call audio stays on your phone.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-
-            HStack(spacing: LS.s) {
+            HStack {
                 if conn.callState.state == "RINGING" {
-                    Button("Answer") { conn.sendCallAction("ANSWER") }
-                        .buttonStyle(.primary)
-                    Button("Decline") { conn.sendCallAction("DECLINE") }
-                        .buttonStyle(.dangerPrimary)
+                    Button("Decline", role: .destructive) { conn.sendCallAction("DECLINE") }
                     Button("Reply by SMS") {
-                        conn.sendCallAction(
-                            "DECLINE_WITH_SMS",
-                            smsReply: "I'm at my desk right now — I'll call you back shortly."
-                        )
+                        conn.sendCallAction("DECLINE_WITH_SMS", smsReply: "I’m at my desk right now — I’ll call you back shortly.")
                     }
-                    .buttonStyle(.quiet)
+                    Spacer()
+                    Button("Answer") { conn.sendCallAction("ANSWER") }
+                        .buttonStyle(.borderedProminent)
                 } else {
-                    Button(conn.callState.isMuted ? "Unmute" : "Mute") {
-                        conn.sendCallAction("MUTE")
-                    }
-                    .buttonStyle(.quiet)
-                    Button("End call") { conn.sendCallAction("END") }
-                        .buttonStyle(.dangerPrimary)
+                    Button(conn.callState.isMuted ? "Unmute" : "Mute") { conn.sendCallAction("MUTE") }
+                    Spacer()
+                    Button("End call", role: .destructive) { conn.sendCallAction("END") }
                 }
             }
         }
-        .padding(LS.l)
-        .background(.ultraThickMaterial)   // system material — allowed (HIG overlay)
-        .clipShape(RoundedRectangle(cornerRadius: LR.overlay))
-        .overlay(
-            RoundedRectangle(cornerRadius: LR.overlay)
-                .strokeBorder(LinkTheme.hairline, lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.15), radius: 24, y: 8)  // the ONE allowed shadow (floating overlay)
-        .frame(minWidth: 300)
+        .padding(LS.xxl)
+        .frame(width: 440)
     }
 }

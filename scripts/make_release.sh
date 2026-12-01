@@ -100,7 +100,7 @@ adb install -r LinkToMac.apk
 
 1. **On Android**: Launch **LinkToMac**. Follow prompt to enable the **LinkToMac Accessibility Service** (needed for remote touch injection).
 2. **On Mac**: Launch **LinkToMac**. Your phone will appear automatically via USB cable or over local Wi-Fi.
-3. Enjoy sub-2ms hardware-accelerated screen mirroring and universal clipboard!
+3. Pair your phone and choose the features you want to use on your Mac.
 EOF
 
 echo ""

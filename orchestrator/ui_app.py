@@ -30,6 +30,17 @@ logger = logging.getLogger(__name__)
 class ReusableHTTPServer(HTTPServer):
     allow_reuse_address = True
 
+    def server_bind(self):
+        # Bypass HTTPServer.server_bind(): it calls socket.getfqdn(host), a
+        # reverse-DNS lookup that can block for tens of seconds on networks
+        # without a resolver for 127.0.0.1 (observed 3s per port attempt).
+        # We bind directly and record the raw address instead.
+        import socketserver
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
 
 class Api:
     def __init__(self):
@@ -51,7 +62,7 @@ class Api:
         self.window = window
 
     def google_login(self, timeout=120.0):
-        print("🔗 Starting Google Login via system browser...")
+        print("Starting Google Login via system browser...")
 
         if self._server_running:
             print("Server already running, ignoring click...")
@@ -211,7 +222,7 @@ class Api:
 
         if not server:
             self._server_running = False
-            print("❌ Failed to bind local server")
+            print("Failed to bind local server")
             return None
 
         server.result_data = result_data
@@ -249,7 +260,7 @@ class Api:
             self._server_running = False
 
         if result_data.get("uid"):
-            print(f"✅ Login successful for {result_data['email']}")
+            print(f"Login successful for {result_data['email']}")
             try:
                 auth_file = Path.home() / ".linktomac" / "auth.json"
                 auth_file.parent.mkdir(parents=True, exist_ok=True)
@@ -259,7 +270,7 @@ class Api:
                 logger.debug(f"Failed to save auth session: {e}")
             return result_data
         elif result_data.get("error"):
-            print(f"❌ Login failed: {result_data['error']}")
+            print(f"Login failed: {result_data['error']}")
             return {"error": result_data["error"]}
         return None
 
@@ -295,15 +306,15 @@ class Api:
         return self.backend.smart_connect({"ip": ip}, uid=uid)
 
     def start_remote_session(self):
-        print("🔗 Starting remote session...")
+        print("Starting remote session...")
         return self.backend.start_remote_session()
 
     def stop_remote_session(self):
-        print("🛑 Stopping remote session...")
+        print("Stopping remote session...")
         return self.backend.stop_remote_session()
 
     def stop_mirror(self, ip=None):
-        print(f"🛑 Stopping mirror for {ip or 'all'}...")
+        print(f"Stopping mirror for {ip or 'all'}...")
         return self.backend.stop_mirror(ip)
 
     def get_paired_devices(self):

@@ -42,6 +42,15 @@ class ScreenEncoder(
     private val keyFrameLock = Any()
     private var lastKeyFrameRequestTimeMs = 0L
 
+    /**
+     * Set while updateDimensions()/stop() is swapping the codec. The encode loop
+     * checks it every iteration (dequeue timeout is only 100 ms) so the old
+     * thread exits promptly and releases ITS OWN codec in a finally block —
+     * the caller never calls stop()/release() while the loop may still be
+     * inside dequeueOutputBuffer (the historical rotation ANR/race).
+     */
+    @Volatile private var encoderSwapRequested = false
+
     @Volatile private var currentBitrate: Int = bitRate
     private var lastBitrateAdjustmentMs: Long = 0L
     private val bitrateLock = Any()

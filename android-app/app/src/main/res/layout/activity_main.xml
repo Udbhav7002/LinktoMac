@@ -1,117 +1,140 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Quiet Premium layout — mirrors the macOS sidebar + status card language.
+     All IDs are the contract with MainActivity.kt and must not be renamed. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0D0D11"
+    android:background="@color/canvas"
     android:fillViewport="true">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:paddingStart="24dp"
-        android:paddingEnd="24dp"
-        android:paddingTop="48dp"
-        android:paddingBottom="36dp">
+        android:paddingStart="@dimen/space_l"
+        android:paddingEnd="@dimen/space_l"
+        android:paddingTop="@dimen/space_xxl"
+        android:paddingBottom="@dimen/space_xxl">
 
-        <!-- Header / Logo -->
+        <!-- ============ Brand header ============ -->
         <LinearLayout
+            android:id="@+id/brandHeader"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:gravity="center_horizontal">
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
 
             <ImageView
-                android:layout_width="52dp"
-                android:layout_height="52dp"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
                 android:src="@drawable/ic_link"
-                android:contentDescription="LinktoMac Logo" />
+                android:background="@color/accent"
+                android:padding="5dp"
+                android:contentDescription="@string/app_name"
+                tools:ignore="UseAppTint" />
 
-            <TextView
-                android:id="@+id/titleText"
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="LinktoMac"
-                android:textSize="26sp"
-                android:textStyle="bold"
-                android:textColor="#FFFFFF"
-                android:letterSpacing="0.01"
-                android:layout_marginTop="12dp" />
+                android:orientation="vertical"
+                android:layout_marginStart="@dimen/space_s">
 
-            <TextView
-                android:id="@+id/subtitleText"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="Ultra-low latency screen mirroring"
-                android:textColor="#7A7A85"
-                android:textSize="13sp"
-                android:layout_marginTop="4dp" />
+                <TextView
+                    android:id="@+id/titleText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/app_name"
+                    android:textSize="16sp"
+                    android:textStyle="bold"
+                    android:textColor="@color/text_primary"
+                    android:letterSpacing="-0.01" />
 
+                <TextView
+                    android:id="@+id/subtitleText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/tagline_local_private"
+                    android:textColor="@color/text_tertiary"
+                    android:textSize="11sp" />
+
+            </LinearLayout>
         </LinearLayout>
 
-        <!-- STATE 1: SIGN IN CARD (Displayed when not signed in) -->
+        <!-- ============ STATE 1: SIGN IN CARD (not signed in) ============ -->
         <LinearLayout
             android:id="@+id/unauthenticatedCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:background="@drawable/bg_card"
-            android:padding="22dp"
-            android:layout_marginTop="32dp"
-            android:visibility="gone">
+            android:padding="@dimen/space_xl"
+            android:layout_marginTop="@dimen/space_xxl"
+            android:visibility="gone"
+            tools:visibility="visible">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="GET STARTED"
-                android:textColor="#5A5A65"
-                android:textSize="11sp"
+                android:text="@string/label_get_started"
+                android:textColor="@color/text_tertiary"
+                android:textSize="10sp"
                 android:textStyle="bold"
                 android:letterSpacing="0.08" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Sign in to link your Mac"
-                android:textColor="#FFFFFF"
-                android:textSize="18sp"
+                android:text="@string/signin_headline"
+                android:textColor="@color/text_primary"
+                android:textSize="17sp"
                 android:textStyle="bold"
-                android:layout_marginTop="6dp" />
+                android:layout_marginTop="@dimen/space_xs" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Use the same Google Account on both your Mac and phone. Your phone will be detected automatically."
-                android:textColor="#8E8E98"
+                android:text="@string/signin_body"
+                android:textColor="@color/text_secondary"
                 android:textSize="13sp"
                 android:lineSpacingExtra="3dp"
-                android:layout_marginTop="6dp" />
+                android:layout_marginTop="@dimen/space_xs" />
 
             <com.google.android.gms.common.SignInButton
                 android:id="@+id/signInButton"
                 android:layout_width="match_parent"
-                android:layout_height="50dp"
-                android:layout_marginTop="20dp" />
+                android:layout_height="44dp"
+                android:layout_marginTop="@dimen/space_l" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/signin_hint_local_mode"
+                android:textColor="@color/text_tertiary"
+                android:textSize="11sp"
+                android:gravity="center"
+                android:layout_marginTop="@dimen/space_m" />
 
         </LinearLayout>
 
-        <!-- STATE 2: AUTHENTICATED DASHBOARD (Displayed only after sign in) -->
+        <!-- ============ STATE 2: AUTHENTICATED DASHBOARD ============ -->
         <LinearLayout
             android:id="@+id/authenticatedCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:layout_marginTop="28dp"
-            android:visibility="visible">
+            android:layout_marginTop="@dimen/space_xl"
+            android:visibility="visible"
+            tools:visibility="visible">
 
-            <!-- Account Bar -->
+            <!-- Account row -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"
                 android:background="@drawable/bg_card"
-                android:padding="16dp"
+                android:padding="@dimen/space_l"
                 android:gravity="center_vertical">
 
                 <LinearLayout
@@ -123,135 +146,140 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="GOOGLE ACCOUNT"
-                        android:textColor="#5A5A65"
+                        android:text="@string/label_google_account"
+                        android:textColor="@color/text_tertiary"
                         android:textSize="10sp"
                         android:textStyle="bold"
                         android:letterSpacing="0.08" />
 
                     <TextView
                         android:id="@+id/userEmailText"
-                        android:layout_width="wrap_content"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="user@gmail.com"
-                        android:textColor="#FFFFFF"
+                        android:text="@string/placeholder_email"
+                        android:textColor="@color/text_primary"
                         android:textSize="14sp"
                         android:textStyle="bold"
-                        android:layout_marginTop="2dp" />
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:maxLines="1" />
 
                 </LinearLayout>
 
                 <Button
                     android:id="@+id/signOutBtn"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
-                    android:text="Sign Out"
-                    android:backgroundTint="#202028"
-                    android:textColor="#8E8E98"
+                    android:layout_height="@dimen/btn_height_row"
+                    android:text="@string/btn_sign_out"
+                    android:background="@drawable/bg_btn_quiet"
+                    android:stateListAnimator="@null"
+                    android:textColor="@color/text_secondary"
                     android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:textStyle="bold"
+                    android:paddingStart="@dimen/space_m"
+                    android:paddingEnd="@dimen/space_m" />
 
             </LinearLayout>
 
-            <!-- Status Card -->
+            <!-- Status hero card -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:background="@drawable/bg_card"
-                android:padding="18dp"
-                android:layout_marginTop="14dp">
+                android:padding="@dimen/space_l"
+                android:layout_marginTop="@dimen/space_m">
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="STATUS"
-                    android:textColor="#5A5A65"
-                    android:textSize="11sp"
-                    android:textStyle="bold"
-                    android:letterSpacing="0.08" />
-
-                <!-- Status indicator -->
-                <TextView
-                    android:id="@+id/statusText"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="● Ready to Link"
-                    android:textColor="#34C759"
-                    android:textSize="16sp"
-                    android:textStyle="bold"
-                    android:layout_marginTop="6dp" />
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <View
+                        android:id="@+id/statusDot"
+                        android:layout_width="8dp"
+                        android:layout_height="8dp"
+                        android:background="@drawable/bg_status_dot" />
+
+                    <TextView
+                        android:id="@+id/statusText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/status_ready_to_link"
+                        android:textColor="@color/success"
+                        android:textSize="16sp"
+                        android:textStyle="bold"
+                        android:layout_marginStart="@dimen/space_s" />
+
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/statusSubtext"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="Open LinktoMac on your Mac and click Mirror to begin."
-                    android:textColor="#7A7A85"
+                    android:text="@string/status_ready_subtext"
+                    android:textColor="@color/text_secondary"
                     android:textSize="12sp"
-                    android:layout_marginTop="4dp" />
-
-                <View
-                    android:layout_width="match_parent"
-                    android:layout_height="1dp"
-                    android:background="#202028"
-                    android:layout_marginTop="14dp"
-                    android:layout_marginBottom="12dp" />
+                    android:layout_marginTop="@dimen/space_xs"
+                    android:layout_marginStart="@dimen/space_l" />
 
                 <Button
                     android:id="@+id/startStreamBtnMain"
                     android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:text="Start Screen Mirroring (60 FPS)"
-                    android:backgroundTint="#0A84FF"
-                    android:textColor="#FFFFFF"
+                    android:layout_height="@dimen/btn_height_primary"
+                    android:text="@string/btn_start_mirroring"
+                    android:background="@drawable/bg_btn_primary"
+                    android:stateListAnimator="@null"
+                    android:textColor="@color/on_accent"
                     android:textSize="14sp"
                     android:textStyle="bold"
-                    android:layout_marginTop="12dp" />
+                    android:layout_marginTop="@dimen/space_l" />
 
-                <!-- Remote Control / Accessibility Status Badge -->
                 <TextView
                     android:id="@+id/controlStatusText"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:background="@drawable/bg_pill_green"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
-                    android:paddingTop="8dp"
-                    android:paddingBottom="8dp"
-                    android:text="✓ Remote Control: Ready"
-                    android:textColor="#34C759"
+                    android:paddingStart="@dimen/space_m"
+                    android:paddingEnd="@dimen/space_m"
+                    android:paddingTop="@dimen/space_s"
+                    android:paddingBottom="@dimen/space_s"
+                    android:text="@string/status_control_enabled"
+                    android:textColor="@color/success"
                     android:textSize="13sp"
                     android:gravity="center_vertical"
-                    android:layout_marginTop="12dp" />
+                    android:layout_marginTop="@dimen/space_m" />
 
-                <!-- Button to Enable A11y (when disabled) -->
                 <Button
                     android:id="@+id/enableA11yBtn"
                     android:layout_width="match_parent"
                     android:layout_height="42dp"
-                    android:text="Enable Remote Control"
-                    android:backgroundTint="#0A84FF"
-                    android:textColor="#FFFFFF"
+                    android:text="@string/btn_enable_control"
+                    android:background="@drawable/bg_btn_primary"
+                    android:stateListAnimator="@null"
+                    android:textColor="@color/on_accent"
                     android:textSize="13sp"
                     android:textStyle="bold"
                     android:visibility="gone"
-                    android:layout_marginTop="10dp" />
+                    tools:visibility="visible"
+                    android:layout_marginTop="@dimen/space_m" />
 
             </LinearLayout>
 
         </LinearLayout>
 
-        <!-- Active Connection Card -->
+        <!-- ============ ACTIVE CONNECTION CARD ============ -->
         <LinearLayout
             android:id="@+id/activeConnectionCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:background="@drawable/bg_card"
-            android:padding="18dp"
-            android:layout_marginTop="16dp"
-            android:visibility="gone">
+            android:padding="@dimen/space_l"
+            android:layout_marginTop="@dimen/space_m"
+            android:visibility="gone"
+            tools:visibility="gone">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -262,17 +290,18 @@
                 <View
                     android:layout_width="8dp"
                     android:layout_height="8dp"
-                    android:background="@drawable/bg_pill_green" />
+                    android:background="@drawable/bg_status_dot"
+                    android:backgroundTint="@color/success" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="MIRROR ACTIVE"
-                    android:textColor="#34C759"
-                    android:textSize="11sp"
+                    android:text="@string/label_mirror_active"
+                    android:textColor="@color/success"
+                    android:textSize="10sp"
                     android:textStyle="bold"
                     android:letterSpacing="0.08"
-                    android:layout_marginStart="8dp" />
+                    android:layout_marginStart="@dimen/space_s" />
 
             </LinearLayout>
 
@@ -280,51 +309,54 @@
                 android:id="@+id/connectedMacNameText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Connected to Mac"
-                android:textColor="#FFFFFF"
+                android:text="@string/label_connected_to_mac"
+                android:textColor="@color/text_primary"
                 android:textSize="17sp"
                 android:textStyle="bold"
-                android:layout_marginTop="8dp" />
+                android:layout_marginTop="@dimen/space_s" />
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Your screen is currently mirrored to your Mac."
-                android:textColor="#7A7A85"
+                android:text="@string/label_mirroring_active_body"
+                android:textColor="@color/text_secondary"
                 android:textSize="12sp"
-                android:layout_marginTop="4dp" />
+                android:layout_marginTop="@dimen/space_xs" />
 
             <Button
                 android:id="@+id/startCaptureBtn"
                 android:layout_width="match_parent"
-                android:layout_height="46dp"
-                android:text="Start Screen Mirroring (60 FPS)"
-                android:backgroundTint="#0A84FF"
-                android:textColor="#FFFFFF"
+                android:layout_height="@dimen/btn_height_primary"
+                android:text="@string/btn_start_mirroring"
+                android:background="@drawable/bg_btn_primary"
+                android:stateListAnimator="@null"
+                android:textColor="@color/on_accent"
                 android:textSize="14sp"
                 android:textStyle="bold"
-                android:layout_marginTop="14dp" />
+                android:layout_marginTop="@dimen/space_l" />
 
             <Button
                 android:id="@+id/discardConnectionBtn"
                 android:layout_width="match_parent"
-                android:layout_height="46dp"
-                android:text="Disconnect Mac"
-                android:backgroundTint="#FF453A"
-                android:textColor="#FFFFFF"
+                android:layout_height="@dimen/btn_height_primary"
+                android:text="@string/btn_disconnect_mac"
+                android:background="@drawable/bg_btn_danger"
+                android:stateListAnimator="@null"
+                android:textColor="@color/on_accent"
                 android:textSize="14sp"
                 android:textStyle="bold"
-                android:layout_marginTop="10dp" />
+                android:layout_marginTop="@dimen/space_s" />
 
         </LinearLayout>
 
-        <!-- Hidden / Compatibility Controls -->
+        <!-- Hidden / compatibility controls (IDs referenced by MainActivity) -->
         <LinearLayout
             android:id="@+id/actionsContainer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:visibility="gone">
+            android:visibility="gone"
+            tools:visibility="gone">
 
             <Button
                 android:id="@+id/startStreamBtn"
@@ -353,21 +385,21 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:minHeight="28dp" />
+            android:minHeight="@dimen/space_xxl" />
 
-        <!-- Footer Info -->
+        <!-- ============ Footer: how it works ============ -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:background="@drawable/bg_card"
-            android:padding="16dp">
+            android:padding="@dimen/space_l">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="HOW IT WORKS"
-                android:textColor="#5A5A65"
+                android:text="@string/label_how_it_works"
+                android:textColor="@color/text_tertiary"
                 android:textSize="10sp"
                 android:textStyle="bold"
                 android:letterSpacing="0.08" />
@@ -375,11 +407,11 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="1. Sign in with the same Google Account on Mac &amp; phone.\n2. Both devices connect directly over your local network.\n3. Screen and input latency stays under 2 milliseconds."
-                android:textColor="#7A7A85"
+                android:text="@string/how_it_works_body"
+                android:textColor="@color/text_secondary"
                 android:textSize="12sp"
                 android:lineSpacingExtra="3dp"
-                android:layout_marginTop="6dp" />
+                android:layout_marginTop="@dimen/space_xs" />
 
         </LinearLayout>
 

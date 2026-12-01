@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.provider.MediaStore
 import android.util.Base64
+import android.util.Log
 import android.util.Size
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,6 +14,8 @@ import java.io.FileInputStream
 import java.util.UUID
 
 object FilePhotosBridge {
+
+    private const val TAG = "FilePhotosBridge"
 
     fun sendDirectoryListing(path: String) {
         val dir = File(path)
@@ -82,7 +85,13 @@ object FilePhotosBridge {
                     count++
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "Photos query failed: ${e.message}")
+            if (e is SecurityException) {
+                LinkConnectionService.statusMessage =
+                    StatusCatalog.S.PERMISSION_PHOTOS
+            }
+        }
 
         val frame = WireProtocol.packJson("PHOTOS_LIST_RES") {
             put("photos", arr)
@@ -92,7 +101,15 @@ object FilePhotosBridge {
 
     fun streamFileToMac(path: String, fileName: String, revealInFinder: String = "true") {
         val file = File(path)
-        if (!file.exists() || !file.isFile) return
+        if (!file.exists() || !file.isFile) {
+            // The Mac's transfer card would otherwise spin forever waiting for
+            // a FILE_TRANSFER_START that never arrives.
+            Log.w(TAG, "FILE_PULL_REQ for missing file: $path")
+            // The exact filename stays in the log; the status line stays safe
+            // (a path-ish filename could carry ':' '/' into the display).
+            LinkConnectionService.statusMessage = StatusCatalog.S.FILE_NOT_FOUND
+            return
+        }
         val tid = UUID.randomUUID().toString() // 36 chars
 
         val startFrame = WireProtocol.packJson(
@@ -103,7 +120,7 @@ object FilePhotosBridge {
                 "totalBytes" to file.length().toString()
             )
         )
-        LinkConnectionService.instance?.sendRawFrame(startFrame)
+        LinkConnectionService.instance?.sendRawFrameBlocking(startFrame)
 
         val tidBytes = tid.padEnd(36, ' ').toByteArray(Charsets.UTF_8)
         FileInputStream(file).use { fis ->
@@ -115,7 +132,7 @@ object FilePhotosBridge {
                 System.arraycopy(tidBytes, 0, chunkPayload, 0, 36)
                 System.arraycopy(buf, 0, chunkPayload, 36, read)
                 val packed = WireProtocol.packFrame(WireProtocol.FRAME_FILE_CHUNK, chunkPayload)
-                LinkConnectionService.instance?.sendRawFrame(packed)
+                LinkConnectionService.instance?.sendRawFrameBlocking(packed)
                 Thread.sleep(2)
             }
         }
@@ -128,7 +145,7 @@ object FilePhotosBridge {
                 "revealInFinder" to revealInFinder
             )
         )
-        LinkConnectionService.instance?.sendRawFrame(endFrame)
+        LinkConnectionService.instance?.sendRawFrameBlocking(endFrame)
     }
 
     fun streamUriToMac(context: Context, uri: android.net.Uri, fileName: String, revealInFinder: String = "true") {
@@ -159,7 +176,7 @@ object FilePhotosBridge {
                 "totalBytes" to size.toString()
             )
         )
-        LinkConnectionService.instance?.sendRawFrame(startFrame)
+        LinkConnectionService.instance?.sendRawFrameBlocking(startFrame)
 
         val tidBytes = tid.padEnd(36, ' ').toByteArray(Charsets.UTF_8)
         try {
@@ -172,11 +189,14 @@ object FilePhotosBridge {
                     System.arraycopy(tidBytes, 0, chunkPayload, 0, 36)
                     System.arraycopy(buf, 0, chunkPayload, 36, read)
                     val packed = WireProtocol.packFrame(WireProtocol.FRAME_FILE_CHUNK, chunkPayload)
-                    LinkConnectionService.instance?.sendRawFrame(packed)
+                    LinkConnectionService.instance?.sendRawFrameBlocking(packed)
                     Thread.sleep(2)
                 }
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w(TAG, "Streaming content URI failed: ${e.message}")
+            LinkConnectionService.statusMessage = StatusCatalog.S.CONTENT_READ_FAILED
+        }
 
         val endFrame = WireProtocol.packJson(
             type = "FILE_TRANSFER_END",
@@ -186,6 +206,6 @@ object FilePhotosBridge {
                 "revealInFinder" to revealInFinder
             )
         )
-        LinkConnectionService.instance?.sendRawFrame(endFrame)
+        LinkConnectionService.instance?.sendRawFrameBlocking(endFrame)
     }
 }

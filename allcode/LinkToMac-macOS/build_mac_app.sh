@@ -2,7 +2,7 @@
 set -e
 
 echo "=========================================="
-echo " Building LinkToMac for macOS (v1.62)..."
+echo " Building LinkToMac for macOS (v1.63)..."
 echo "=========================================="
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -66,13 +66,8 @@ fi
 hdiutil create -volname "LinkToMac" -srcfolder "$DMG_STAGING" -ov -format UDZO "$DMG_PATH"
 rm -rf "$DMG_STAGING"
 
-# Copy DMG to repository root and dist for easy access
-mkdir -p "$REPO_ROOT/dist"
-cp -f "$DMG_PATH" "$REPO_ROOT/dist/LinkToMac.dmg"
-cp -f "$DMG_PATH" "$REPO_ROOT/LinkToMac.dmg"
-
-# 6. Install to /Applications if writable so it's instantly usable
-if [ -w "/Applications" ]; then
+# 6. Install to /Applications if writable so it's instantly usable (skip on CI)
+if [ -z "$CI" ] && [ -w "/Applications" ]; then
     echo "📲 Installing LinkToMac.app to /Applications..."
     rm -rf "/Applications/LinkToMac.app"
     cp -R "$APP_DIR" "/Applications/LinkToMac.app"
@@ -82,7 +77,11 @@ fi
 
 echo "=========================================="
 echo " SUCCESS: Built $APP_DIR"
-echo " DMG created at: $DMG_PATH (and $REPO_ROOT/LinkToMac.dmg)"
-echo " Installed to: /Applications/LinkToMac.app"
-echo " Run with: open /Applications/LinkToMac.app"
+echo " DMG created at: $DMG_PATH"
+if [ -z "$CI" ] && [ -w "/Applications" ]; then
+    echo " Installed to: /Applications/LinkToMac.app"
+    echo " Run with: open /Applications/LinkToMac.app"
+else
+    echo " Run with: open $APP_DIR"
+fi
 echo "=========================================="

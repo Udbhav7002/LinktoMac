@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 4pt spacing grid + corner radii — mirrors LS / LR in LinkTheme.swift -->
+<resources>
+    <dimen name="space_xs">4dp</dimen>
+    <dimen name="space_s">8dp</dimen>
+    <dimen name="space_m">12dp</dimen>
+    <dimen name="space_l">16dp</dimen>
+    <dimen name="space_xl">20dp</dimen>
+    <dimen name="space_xxl">24dp</dimen>
+    <dimen name="space_xxxl">32dp</dimen>
+
+    <dimen name="radius_control">8dp</dimen>
+    <dimen name="radius_card">12dp</dimen>
+    <dimen name="radius_overlay">16dp</dimen>
+    <dimen name="radius_pill">999dp</dimen>
+
+    <dimen name="btn_height_primary">44dp</dimen>
+    <dimen name="btn_height_row">32dp</dimen>
+</resources>

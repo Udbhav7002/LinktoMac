@@ -14,44 +14,16 @@ import java.nio.ByteOrder
 class RemoteRelayConnectionTest {
 
     private fun sanitizeHostAndPort(inputHost: String, fallbackPort: Int): Pair<String, Int> {
-        var rawHost = inputHost.trim().removePrefix("tcp://").removePrefix("http://").removePrefix("https://")
-        var p = fallbackPort
-        if (rawHost.contains(":")) {
-            val parts = rawHost.split(":")
-            rawHost = parts[0]
-            parts[1].toIntOrNull()?.let { p = it }
-        }
-        return Pair(rawHost, p)
+        val sanitized = EndpointParser.sanitize(inputHost, fallbackPort)
+        return Pair(sanitized.host, sanitized.port)
     }
 
-    private fun resolveTransport(host: String, mode: String): String {
-        val isLocal = mode != "remote" && (
-            host == "127.0.0.1" || host == "localhost" ||
-            host.startsWith("10.") || host.startsWith("192.168.") ||
-            host.startsWith("172.") || host.endsWith(".local")
-        )
-        return when {
-            host == "127.0.0.1" -> "USB"
-            mode == "remote" -> "Remote Relay"
-            isLocal -> "Local Wi-Fi"
-            else -> "Remote Relay"
-        }
-    }
+    private fun resolveTransport(host: String, mode: String): String =
+        ReconnectPlanner.transportFor(host, mode == "remote")
 
-    private fun friendlyStatus(raw: String): String = when {
-        raw.startsWith("Connection failed") || raw.contains("ECONNREFUSED") ->
-            "Couldn't reach your Mac. Keep LinkToMac open on the Mac, then try USB or QR again."
-        raw.startsWith("Connected") -> when {
-            raw.contains("USB") -> "Connected over USB"
-            raw.contains("Remote Relay") -> "Connected over Remote Relay"
-            else -> "Connected over Wi-Fi"
-        }
-        raw.startsWith("Connecting to") -> "Connecting to your Mac…"
-        raw.startsWith("Reconnecting to") -> "Reconnecting…"
-        raw.startsWith("Waiting for Mac") -> "Waiting for your Mac…"
-        raw == "Disconnected" -> "Not connected"
-        else -> raw
-    }
+    // The display mapping now lives in StatusCatalog (single source of truth);
+    // this alias keeps the transport-attribution test readable.
+    private fun friendlyStatus(raw: String): String = StatusCatalog.friendlyStatus(raw)
 
     @Test
     fun testQrRemoteRelayHostAndPortSanitization() {
@@ -120,20 +92,21 @@ class RemoteRelayConnectionTest {
 
     @Test
     fun testFriendlyStatusAttribution() {
+        // "Remote Relay" is jargon — users see "the internet".
         assertEquals(
-            "Connected over Remote Relay",
+            StatusCatalog.S.CONNECTED_INTERNET,
             friendlyStatus("Connected (Remote Relay • a.pinggy.io)")
         )
         assertEquals(
-            "Connected over USB",
+            StatusCatalog.S.CONNECTED_USB,
             friendlyStatus("Connected (USB • 127.0.0.1)")
         )
         assertEquals(
-            "Connected over Wi-Fi",
+            StatusCatalog.S.CONNECTED_WIFI,
             friendlyStatus("Connected (Local Wi-Fi • 192.168.1.10)")
         )
         assertEquals(
-            "Not connected",
+            StatusCatalog.S.DISCONNECTED,
             friendlyStatus("Disconnected")
         )
     }

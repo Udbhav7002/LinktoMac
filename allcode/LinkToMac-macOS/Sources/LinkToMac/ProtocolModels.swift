@@ -39,6 +39,11 @@ struct SmsMessageItem: Identifiable, Codable, Hashable {
     var body: String
     var date: Int64
     var isIncoming: Bool
+    /// Optimistic outgoing bubbles only: "pending" until the phone's
+    /// SMS_SENT/SMS_FAILED verdict, then "sent"/"failed". Nil for messages
+    /// synced from the phone (their delivery is already a fact). Optional so
+    /// older sync payloads decode unchanged (T11).
+    var deliveryState: String? = nil
 }
 
 struct SmsThreadItem: Identifiable, Codable, Hashable {
@@ -91,6 +96,7 @@ struct ActiveTransferItem: Identifiable {
     var transferredBytes: Int64
     var transport: String
     var isCompleted: Bool = false
+    var isFailed: Bool = false
 
     var progress: Double {
         guard totalBytes > 0 else { return 0 }

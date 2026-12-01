@@ -1,131 +1,122 @@
 import SwiftUI
 import AppKit
 
-// MARK: - Universal clipboard & URL handoff workspace
 struct ClipboardWorkspaceView: View {
-    @ObservedObject var clip = ClipboardSyncManager.shared
-    @LocalState private var handoffURLInput: String = ""
+    @ObservedObject private var clip = ClipboardSyncManager.shared
+    @ObservedObject private var conn = ConnectionManager.shared
+    @LocalState private var handoffURL = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SectionHeader(title: "Clipboard",
-                          subtitle: "Copy on Android, paste on Mac — and the other way around") {
-                Toggle("Sync", isOn: $clip.isSyncEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .help("Keep both clipboards in sync")
-                Toggle("Ignore password managers", isOn: $clip.ignoreConcealedPasswords)
-                    .toggleStyle(.checkbox)
-                    .help("Never sync concealed pasteboard items (1Password, Bitwarden, Keychain)")
-            }
-
-            // URL handoff bar
-            HStack(spacing: LS.s) {
-                Image(systemName: "link")
-                    .foregroundStyle(LinkTheme.textTertiary)
-                TextField("Paste a URL to open it on your Android phone", text: $handoffURLInput)
-                    .textFieldStyle(LinkTextFieldStyle())
-                    .onSubmit { sendHandoff() }
-                Button {
-                    sendHandoff()
-                } label: {
-                    Label("Open on phone", systemImage: "arrow.up.forward")
+        ScrollView {
+            VStack(alignment: .leading, spacing: LS.l) {
+                SectionHeader(title: "Clipboard", subtitle: "Copy on one device and paste on the other") {
+                    Toggle("Sync clipboard", isOn: $clip.isSyncEnabled)
+                        .toggleStyle(.switch)
                 }
-                .buttonStyle(.primary)
-                .disabled(handoffURLInput.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            .padding(.horizontal, LS.xl)
-            .padding(.bottom, LS.m)
 
-            if clip.history.isEmpty {
-                EmptyStateView(
-                    icon: "doc.on.clipboard",
-                    title: "Nothing synced yet",
-                    message: "Copy text or a link on either device and it will appear here, ready to use on the other."
-                )
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: LS.s) {
-                        ForEach(clip.history) { item in
-                            ClipboardRow(item: item)
+                MacCard {
+                    VStack(alignment: .leading, spacing: LS.m) {
+                        Text("Open a link on your phone").font(.headline)
+                        HStack {
+                            TextField("https://example.com", text: $handoffURL)
+                                .textFieldStyle(.roundedBorder)
+                                .onSubmit(sendHandoff)
+                            Button("Open on phone", action: sendHandoff)
+                                .buttonStyle(.borderedProminent)
+                                .disabled(!conn.isConnected || validatedURL == nil)
+                        }
+                        if !handoffURL.trimmingCharacters(in: .whitespaces).isEmpty && validatedURL == nil {
+                            Text("Enter a complete link beginning with http:// or https://")
+                                .font(.caption)
+                                .foregroundStyle(LinkTheme.warning)
                         }
                     }
-                    .padding(.horizontal, LS.xl)
-                    .padding(.bottom, LS.xl)
+                }
+
+                MacCard {
+                    Toggle("Ignore password managers", isOn: $clip.ignoreConcealedPasswords)
+                    Text("Concealed items from supported password managers are never synchronized.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack {
+                    Text("Recent items").font(.title3.bold())
+                    Spacer()
+                    Text("\(clip.history.count) items").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.top, LS.s)
+
+                if !clip.isSyncEnabled {
+                    EmptyStateView(
+                        icon: "doc.on.clipboard",
+                        title: "Clipboard sync is off",
+                        message: "Turn on Sync clipboard to exchange text and links with your phone.",
+                        actionTitle: "Turn on sync",
+                        action: { clip.isSyncEnabled = true }
+                    )
+                    .frame(minHeight: 260)
+                } else if clip.history.isEmpty {
+                    EmptyStateView(
+                        icon: "doc.on.clipboard",
+                        title: "Nothing copied yet",
+                        message: "Copy text or a link on your Mac or Android and it will appear here."
+                    )
+                    .frame(minHeight: 260)
+                } else {
+                    LazyVStack(spacing: LS.m) {
+                        ForEach(clip.history) { item in
+                            clipboardRow(item)
+                        }
+                    }
                 }
             }
+            .padding(.horizontal, LS.xxl)
+            .padding(.bottom, LS.xxl)
+            .frame(maxWidth: 1000)
         }
         .background(LinkTheme.canvas)
     }
 
-    private func sendHandoff() {
-        let trimmed = handoffURLInput.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
-        clip.handoffURLToAndroid(trimmed)
-        handoffURLInput = ""
+    private var validatedURL: URL? {
+        guard let url = URL(string: handoffURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return nil }
+        return url
     }
-}
 
-// MARK: - One clipboard history row
-struct ClipboardRow: View {
-    let item: ClipboardHistoryItem
-    @ObservedObject private var clip = ClipboardSyncManager.shared
+    private func sendHandoff() {
+        guard let validatedURL, conn.isConnected else { return }
+        clip.handoffURLToAndroid(validatedURL.absoluteString)
+        handoffURL = ""
+    }
 
-    var body: some View {
-        HStack(spacing: LS.m) {
-            Image(systemName: item.isUrl ? "link" : "doc.on.clipboard")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(item.isUrl ? LinkTheme.accent : LinkTheme.textTertiary)
-                .frame(width: 20)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.content)
-                    .font(.subheadline.monospaced() as Font)
-                    .foregroundStyle(LinkTheme.textPrimary)
-                    .lineLimit(2)
-                HStack(spacing: LS.s) {
-                    Text(item.source)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(LinkTheme.textSecondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(LinkTheme.surfaceAlt)
-                        .clipShape(Capsule())
-                    Text(item.timestamp.formatted(date: .omitted, time: .standard))
-                        .font(.caption2)
-                        .foregroundStyle(LinkTheme.textTertiary)
+    private func clipboardRow(_ item: ClipboardHistoryItem) -> some View {
+        MacCard {
+            HStack(alignment: .top, spacing: LS.m) {
+                Image(systemName: item.isUrl ? "link" : "doc.on.clipboard")
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: LS.s) {
+                    Text(item.content)
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("\(item.source) · \(item.timestamp.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-            }
-
-            Spacer(minLength: LS.s)
-
-            HStack(spacing: LS.xs) {
-                if item.isUrl, let url = URL(string: item.content) {
-                    Button {
-                        NSWorkspace.shared.open(url)
-                    } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                Spacer()
+                VStack {
+                    Button("Copy") { clip.copyItemToMac(item) }
+                    if item.isUrl, let url = URL(string: item.content) {
+                        Button("Open on Mac") { NSWorkspace.shared.open(url) }
+                        Button("Open on phone") { clip.handoffURLToAndroid(item.content) }
+                            .disabled(!conn.isConnected)
                     }
-                    .buttonStyle(.icon)
-                    .help("Open on this Mac")
-
-                    Button {
-                        clip.handoffURLToAndroid(item.content)
-                    } label: {
-                        Image(systemName: "arrow.up.forward")
-                    }
-                    .buttonStyle(.icon)
-                    .help("Open on your Android phone")
                 }
-                Button {
-                    clip.copyItemToMac(item)
-                } label: {
-                    Image(systemName: "doc.on.doc")
-                }
-                .buttonStyle(.icon)
-                .help("Copy to this Mac's clipboard")
+                .controlSize(.small)
             }
         }
-        .linkCard(padding: LS.m)
     }
 }

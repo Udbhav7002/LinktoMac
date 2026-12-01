@@ -253,8 +253,12 @@ class TestMilestone1ReflectionAndHandshake(unittest.TestCase):
     # 6. TLS 1.3 PROTOCOL ENFORCEMENT
     # =========================================================================
 
-    def test_tls13_enforcement_in_native_client_and_android(self):
-        """Verify native-client strictly enforces TLS1_3_VERSION and Android requests TLSv1.3."""
+    def test_tls13_native_and_explicit_plain_control_contract(self):
+        """Native video supports TLS 1.3; the 54921 control channel is deliberately plain TCP.
+
+        The old Android TLS branch was unreachable (no CA configuration existed), so the
+        production contract is explicit until encrypted control transport is implemented.
+        """
         network_cpp = os.path.join(REPO_ROOT, "native-client/src/network.cpp")
         self.assertTrue(os.path.isfile(network_cpp), f"Missing {network_cpp}")
         with open(network_cpp, "r", encoding="utf-8") as f:
@@ -264,13 +268,15 @@ class TestMilestone1ReflectionAndHandshake(unittest.TestCase):
         self.assertIn("SSL_CTX_set_min_proto_version(ssl_ctx_, TLS1_3_VERSION);", net_code)
         self.assertIn("SSL_CTX_set_max_proto_version(ssl_ctx_, TLS1_3_VERSION);", net_code)
 
-        # Android LinkConnectionService.kt must request TLSv1.3
+        # The active control channel documents and uses plain TCP on both peers;
+        # there must be no unreachable pretend-TLS branch in the shipping client.
         link_service_kt = os.path.join(REPO_ROOT, "allcode/LinkToMac-Android/app/src/main/java/com/linktomac/android/LinkConnectionService.kt")
         self.assertTrue(os.path.isfile(link_service_kt), f"Missing {link_service_kt}")
         with open(link_service_kt, "r", encoding="utf-8") as f:
             kt_code = f.read()
 
-        self.assertIn('SSLContext.getInstance("TLSv1.3")', kt_code)
+        self.assertIn("The macOS server listens in PLAIN TCP", kt_code)
+        self.assertNotIn('SSLContext.getInstance("TLSv1.3")', kt_code)
 
 
     # =========================================================================

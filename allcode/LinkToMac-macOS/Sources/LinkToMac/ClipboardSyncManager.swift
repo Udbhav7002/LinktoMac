@@ -5,8 +5,14 @@ import AppKit
 final class ClipboardSyncManager: ObservableObject {
     static let shared = ClipboardSyncManager()
 
-    @Published var isSyncEnabled: Bool = true
-    @Published var ignoreConcealedPasswords: Bool = true
+    /// T22: both toggles persisted — they used to reset (and clipboard sync
+    /// silently re-enable) on every launch while other prefs survived.
+    @Published var isSyncEnabled: Bool = true {
+        didSet { UserDefaults.standard.set(isSyncEnabled, forKey: "LinkToMac.ClipboardSyncEnabled") }
+    }
+    @Published var ignoreConcealedPasswords: Bool = true {
+        didSet { UserDefaults.standard.set(ignoreConcealedPasswords, forKey: "LinkToMac.ClipboardIgnoreConcealed") }
+    }
     @Published var history: [ClipboardHistoryItem] = []
 
     private var lastChangeCount: Int = NSPasteboard.general.changeCount
@@ -14,6 +20,12 @@ final class ClipboardSyncManager: ObservableObject {
     private var pollTimer: Timer?
 
     private init() {
+        if UserDefaults.standard.object(forKey: "LinkToMac.ClipboardSyncEnabled") != nil {
+            isSyncEnabled = UserDefaults.standard.bool(forKey: "LinkToMac.ClipboardSyncEnabled")
+        }
+        if UserDefaults.standard.object(forKey: "LinkToMac.ClipboardIgnoreConcealed") != nil {
+            ignoreConcealedPasswords = UserDefaults.standard.bool(forKey: "LinkToMac.ClipboardIgnoreConcealed")
+        }
         startMonitoring()
     }
 

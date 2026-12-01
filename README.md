@@ -39,7 +39,7 @@ SHA-256 checksums for the release artifacts are in [`release/SHA256SUMS.txt`](re
 
 ## What it does
 
-- **Screen mirroring** — Android `MediaProjection` frames are hardware-encoded to H.265/HEVC or H.264 by `MediaCodec` and decoded on the Mac by VideoToolbox directly into GPU memory, then rendered with Metal on a `CAMetalLayer` at the display refresh rate (60–120 Hz ProMotion). Measured latency is under 2 ms over USB and under 8 ms over Wi-Fi.
+- **Screen mirroring** — an in-app JPEG preview for screen/camera streaming, a native H.264 path for remote video, and an optional low-latency USB mirror through scrcpy. These are separate paths with different performance characteristics; use the benchmark guidance in the audit rather than a single unsupported latency claim.
 - **Clipboard sync** — text and links move both ways between the macOS `NSPasteboard` and the Android clipboard with no manual trigger.
 - **Files and photos** — direct access to the device filesystem with drag and drop.
 - **Messages and calls** — live SMS conversation threads and incoming-call alerts on the desktop.
@@ -54,34 +54,13 @@ SHA-256 checksums for the release artifacts are in [`release/SHA256SUMS.txt`](re
 
 ## Architecture
 
-```text
-[ Android Companion App ]                              [ macOS Workstation ]
-+-------------------------+                            +--------------------+
-| Android Display Manager |                            | Native SwiftUI GUI |
-+------------+------------+                            +---------^----------+
-             |                                                   |
-     [MediaProjection]                                    [Metal Shaders]
-             |                                                   |
-             v                                                   |
-+------------+------------+                            +---------+----------+
-|  Hardware MediaCodec    |                            |  Apple VideoToolbox|
-|  (H.265 / H.264 Annex-B)|                            |  Zero-Copy Decoder |
-+------------+------------+                            +---------+----------+
-             |                                                   |
-             v                                                   |
-+------------+------------+       TCP Port 27189       +---------+----------+
-|  Socket Server Daemon   |===========================>| Native Metal Client|
-|  (Local / USB / Pinggy) |     Raw NAL Bitstream      | (native-client C++)|
-+------------+------------+                            +---------+----------+
-             ^                                                   |
-             |                    TCP Port 54921                 v
-+------------+------------+   Bi-directional JSON IPC  +---------+----------+
-| LinkTouchAccessibility  |<===========================| ConnectionManager  |
-| (Touch / Keys / Gestures|    Touch, Clipboard, SMS   | & ADBBridge.swift  |
-+-------------------------+                            +--------------------+
-```
+- **Android companion (`allcode/LinkToMac-Android`)** — Kotlin, Jetpack Compose, foreground connection service, MediaProjection/camera/microphone capture, accessibility input, SMS, notifications, files, and clipboard.
+- **macOS app (`allcode/LinkToMac-macOS`)** — native SwiftUI workspaces and an `NWListener` control server on TCP 54921.
+- **Control protocol (54921)** — length-prefixed JSON control, chunked files, JPEG preview frames, and PCM audio between `LinkConnectionService` and `ConnectionManager`.
+- **Native video protocol (27189)** — token + 20-byte LINK handshake and compressed video used by the C++ `mirror_client` path in `native-client/`.
+- **Legacy support (`orchestrator/`)** — Python discovery and native-client connection tooling retained for the separate native workflow.
 
-The Android app is Kotlin with Jetpack Compose; the macOS app is SwiftUI; the decoder is a standalone C++ client using VideoToolbox and Metal; a Python orchestrator handles connection routing and the menu bar UI.
+See [`docs/DEEP_PROJECT_AUDIT_AND_IMPROVEMENT_PLAN.md`](docs/DEEP_PROJECT_AUDIT_AND_IMPROVEMENT_PLAN.md) for the verified protocol flow, security boundaries, and remaining production work.
 
 ## Desktop controls
 
@@ -131,12 +110,12 @@ LinktoMac/
 ├── allcode/
 │   ├── LinkToMac-macOS/      # macOS SwiftUI application (App, Views, Managers)
 │   └── LinkToMac-Android/    # Android companion app (Kotlin, Jetpack Compose)
-├── android-app/              # Android companion app sources
-├── android-server/           # Java screen capture and input server
+├── android-app/              # Legacy Android implementation (not the active package)
+├── android-server/           # Legacy Java screen capture and input server
 ├── assets/                   # Icons (AppIcon.icns, AppIcon.png) and banners
 ├── docs/                     # Design docs and audits
 ├── native-client/            # C++ VideoToolbox / Metal decoding client
-├── orchestrator/             # Python connection router and menu bar UI
+├── orchestrator/             # Legacy/native-client connection tooling
 ├── public/                   # Landing page and distribution downloads
 ├── release/                  # SHA256SUMS.txt and installation docs
 ├── scripts/                  # Build and packaging scripts (make_release.sh)
@@ -145,9 +124,10 @@ LinktoMac/
 
 ## Privacy
 
-- Screen video and input events travel directly over the local network or USB cable; there are no relay servers in the path.
-- Video frames are decompressed into GPU texture memory and never written to disk.
-- No accounts, subscriptions, or telemetry. Pairing uses a local PIN handshake.
+- Local USB and LAN sessions travel directly between your devices and need no account.
+- Optional remote connections use Pinggy; optional account-based session discovery uses Google/Firebase. Remote traffic is relayed and is **not end-to-end encrypted** by the current plain-TCP control protocol.
+- Pairing requires token verification and user approval for new devices. Long-term transport encryption and secure-credential storage are tracked in the improvement plan.
+- LinkToMac adds no advertising or analytics SDK. Firebase behavior is governed by the optional Google service configuration.
 
 Note on committed Firebase configuration: this repository includes `google-services.json` files (under `android-app/app/` and `allcode/LinkToMac-Android/app/`). These are Firebase client config files, which are public by design — the API key identifies the app to Firebase and is not a secret. Access is protected through Firebase console restrictions (package-name/SHA fingerprint restrictions and security rules), not key secrecy.
 

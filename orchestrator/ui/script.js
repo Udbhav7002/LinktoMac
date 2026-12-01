@@ -1,12 +1,22 @@
 // --- Quiet Premium theme bootstrap (presentation only) ---
+// Defensive: survives embedding contexts where documentElement / matchMedia
+// are unavailable (e.g. sandboxed offline execution).
 (function () {
-    var root = document.documentElement;
-    function applyTheme() {
-        root.setAttribute("data-theme",
-            window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    try {
+        var root = document.documentElement;
+        var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+        function applyTheme() {
+            if (!root || !root.setAttribute) return;
+            var dark = mq ? mq.matches : false;
+            root.setAttribute("data-theme", dark ? "dark" : "light");
+        }
+        applyTheme();
+        if (mq && mq.addEventListener) {
+            mq.addEventListener("change", applyTheme);
+        }
+    } catch (e) {
+        // Theme bootstrap is cosmetic — never block app startup.
     }
-    applyTheme();
-    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
 })();
 
 const firebaseConfig = {
@@ -37,6 +47,8 @@ function getFirestoreTimestamp() {
 let currentUsbDevice = null;
 let unsubscribeFirestore = null;
 let firestoreHasDevice = false;
+let onboardingPage = 1;
+const TOTAL_ONBOARDING_PAGES = 5;
 
 window.updateUsbDevice = function(dev) {
     const banner = document.getElementById("cable-banner");
@@ -49,9 +61,11 @@ window.updateUsbDevice = function(dev) {
             nameEl.innerText = dev.name || "USB Device Connected";
         }
         banner.classList.remove("hidden");
+        updateConnectionBanner('usb-ready', dev.name || "USB Android Device");
     } else {
         currentUsbDevice = null;
         banner.classList.add("hidden");
+        updateConnectionBanner('wifi-waiting');
     }
 };
 
@@ -303,6 +317,7 @@ function attemptSessionRecovery(deviceName) {
                             mode: "remote",
                             host: relayHost,
                             port: relayPort,
+                            token: res.token || null,
                             updatedAt: getFirestoreTimestamp()
                         }, { merge: true }).catch((err) => {
                             console.error("Session recovery remote Firestore update failed:", err);
@@ -324,6 +339,7 @@ function attemptSessionRecovery(deviceName) {
 
                 showStatus(`Connected to ${deviceName} (${modeText}).`, false);
                 setDisconnectVisible(true);
+                updateConnectionBanner('connected', deviceName, modeText);
             }
         }).catch(err => {
             if (recoveryCancelled || currentToken !== recoveryToken) return;
@@ -374,6 +390,7 @@ window.onMirrorProcessExit = function(exitCode, deviceName) {
             activeSession = null;
             setDisconnectVisible(false);
             showStatus("Session ended.", false);
+            updateConnectionBanner('wifi-waiting');
             if (db && uid) {
                 db.collection("users").doc(uid).collection("sessions").doc("current").set({
                     active: false,
@@ -395,6 +412,236 @@ function publishAccountForPhoneSync(user) {
         updatedAt: getFirestoreTimestamp()
     };
     db.collection("accounts").doc(cleanEmail).set(payload, { merge: true }).catch(() => {});
+}
+
+// --- Connection Banner Management ---
+// Banner action buttons are declared statically in index.html and shown or
+// hidden here — no HTML injection, so the DOM audit stays airtight.
+const BANNER_ACTIONS = ["banner-pair", "banner-mirror-usb", "banner-show-qr", "banner-disconnect"];
+
+function updateConnectionBanner(state, deviceName, transport) {
+    const indicator = document.getElementById("status-indicator");
+    const headline = document.getElementById("status-headline");
+    const subtitle = document.getElementById("status-subtitle");
+    if (!indicator || !headline || !subtitle) return;
+
+    // Reset indicator classes
+    indicator.className = "status-indicator";
+
+    // Hide all banner actions first
+    BANNER_ACTIONS.forEach(id => {
+        const btn = document.getElementById(id);
+        if (btn) btn.classList.add("hidden");
+    });
+
+    const show = id => {
+        const btn = document.getElementById(id);
+        if (btn) btn.classList.remove("hidden");
+    };
+
+    switch (state) {
+        case 'connected':
+            indicator.classList.add("connected");
+            headline.innerText = deviceName || "Connected";
+            subtitle.innerText = transport || "Local";
+            show("banner-disconnect");
+            break;
+
+        case 'usb-ready':
+            indicator.classList.add("usb-ready");
+            headline.innerText = "USB Ready — " + (deviceName || "Android Device");
+            subtitle.innerText = "Best latency · 60 FPS · Screen-off support";
+            show("banner-mirror-usb");
+            break;
+
+        case 'remote-ready':
+            indicator.classList.add("connected");
+            headline.innerText = "Remote Relay Active";
+            subtitle.innerText = "Works from anywhere — cellular, other Wi-Fi";
+            show("banner-show-qr");
+            break;
+
+        case 'remote-starting':
+            indicator.classList.add("connecting");
+            headline.innerText = "Starting Remote Relay…";
+            subtitle.innerText = "Negotiating tunnel with Pinggy…";
+            break;
+
+        case 'reconnecting':
+            indicator.classList.add("connecting");
+            headline.innerText = "Reconnecting to " + (deviceName || "your phone") + "…";
+            subtitle.innerText = "Restoring session automatically";
+            break;
+
+        case 'wifi-waiting':
+        default:
+            headline.innerText = "Waiting for Android";
+            subtitle.innerText = "Open LinktoMac on your phone to connect";
+            show("banner-pair");
+            break;
+    }
+}
+
+// Bind banner action handlers once (buttons persist in the DOM)
+(function bindBannerActions() {
+    const disconnectBtn = document.getElementById("banner-disconnect");
+    if (disconnectBtn) {
+        disconnectBtn.onclick = () => {
+            if (window.pywebview && window.pywebview.api) {
+                window.pywebview.api.stop_mirror().then(() => {
+                    showStatus("Stream disconnected.", false);
+                    setDisconnectVisible(false);
+                    activeSession = null;
+                    updateConnectionBanner('wifi-waiting');
+                });
+            }
+        };
+    }
+
+    const mirrorUsbBtn = document.getElementById("banner-mirror-usb");
+    if (mirrorUsbBtn) {
+        mirrorUsbBtn.onclick = () => {
+            const dev = currentUsbDevice || { name: "USB Android Device", ip: "127.0.0.1", is_usb: true };
+            window.connectDevice({
+                name: dev.name || "USB Android Device",
+                ip: "127.0.0.1",
+                is_usb: true
+            }, mirrorUsbBtn);
+        };
+    }
+
+    const showQrBtn = document.getElementById("banner-show-qr");
+    if (showQrBtn) {
+        showQrBtn.onclick = () => {
+            const tabRemote = document.getElementById("tab-remote");
+            if (tabRemote) tabRemote.click();
+        };
+    }
+
+    const pairBtn = document.getElementById("banner-pair");
+    if (pairBtn) {
+        pairBtn.onclick = () => {
+            const tabLocal = document.getElementById("tab-local");
+            if (tabLocal) tabLocal.click();
+            // Scroll to pairing section
+            const pairSection = document.querySelector('.device-section');
+            if (pairSection) pairSection.scrollIntoView({ behavior: 'smooth' });
+        };
+    }
+})();
+
+// --- Onboarding Management ---
+// All lookups are null-guarded: the module must survive degraded DOM contexts.
+function initOnboarding() {
+    const onboardingScreen = document.getElementById("onboarding-screen");
+    const hasCompletedOnboarding = localStorage.getItem("linktomac_onboarding_complete") === "true";
+    const hasConnectedBefore = localStorage.getItem("linktomac_has_connected") === "true";
+
+    if (!onboardingScreen || hasCompletedOnboarding || hasConnectedBefore) {
+        if (onboardingScreen) onboardingScreen.classList.add("hidden");
+        initLocalDashboard();
+        return;
+    }
+
+    onboardingScreen.classList.remove("hidden");
+    onboardingScreen.classList.add("active");
+    updateOnboardingUI();
+
+    // Bind onboarding buttons
+    const backBtn = document.getElementById("btn-onboarding-back");
+    const nextBtn = document.getElementById("btn-onboarding-next");
+    if (backBtn) backBtn.onclick = () => navigateOnboarding(-1);
+    if (nextBtn) nextBtn.onclick = () => navigateOnboarding(1);
+
+    // Bind external links
+    if (document.querySelectorAll) {
+        document.querySelectorAll(".onboarding-link-btn").forEach(btn => {
+            btn.onclick = () => {
+                const url = btn.dataset ? btn.dataset.url : null;
+                if (url && window.pywebview && window.pywebview.api) {
+                    window.pywebview.api.open_external(url).catch(() => {
+                        window.open(url, '_blank');
+                    });
+                } else if (url) {
+                    window.open(url, '_blank');
+                }
+            };
+        });
+
+        // Bind page indicator dots
+        document.querySelectorAll(".onboarding-page-indicator .dot").forEach((dot, index) => {
+            dot.onclick = () => goToOnboardingPage(index + 1);
+        });
+    }
+}
+
+function navigateOnboarding(direction) {
+    const newPage = onboardingPage + direction;
+    if (newPage >= 1 && newPage <= TOTAL_ONBOARDING_PAGES) {
+        goToOnboardingPage(newPage);
+    }
+}
+
+function goToOnboardingPage(page) {
+    onboardingPage = page;
+    updateOnboardingUI();
+}
+
+function updateOnboardingUI() {
+    if (!document.querySelectorAll) return;
+
+    // Update pages
+    document.querySelectorAll(".onboarding-page").forEach((pageEl, index) => {
+        const pageNum = index + 1;
+        pageEl.classList.remove("active", "prev");
+        if (pageNum === onboardingPage) {
+            pageEl.classList.add("active");
+        } else if (pageNum < onboardingPage) {
+            pageEl.classList.add("prev");
+        }
+    });
+
+    // Update progress bar
+    const progressFill = document.getElementById("progress-fill");
+    if (progressFill) {
+        progressFill.style.width = (onboardingPage / TOTAL_ONBOARDING_PAGES * 100) + "%";
+    }
+
+    // Update dots
+    document.querySelectorAll(".onboarding-page-indicator .dot").forEach((dot, index) => {
+        dot.classList.toggle("active", index + 1 === onboardingPage);
+    });
+
+    // Update buttons
+    const backBtn = document.getElementById("btn-onboarding-back");
+    const nextBtn = document.getElementById("btn-onboarding-next");
+
+    if (backBtn) {
+        backBtn.style.display = onboardingPage > 1 ? "inline-flex" : "none";
+    }
+
+    if (nextBtn) {
+        if (onboardingPage === TOTAL_ONBOARDING_PAGES) {
+            nextBtn.innerHTML = `<span class="btn-label">Get Started</span>`;
+            nextBtn.onclick = completeOnboarding;
+        } else {
+            nextBtn.innerHTML = `<span class="btn-label">Next</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                </svg>`;
+            nextBtn.onclick = () => navigateOnboarding(1);
+        }
+    }
+}
+
+function completeOnboarding() {
+    localStorage.setItem("linktomac_onboarding_complete", "true");
+    const onboardingScreen = document.getElementById("onboarding-screen");
+    if (onboardingScreen) {
+        onboardingScreen.classList.add("hidden");
+        onboardingScreen.classList.remove("active");
+    }
+    initLocalDashboard();
 }
 
 function initLocalDashboard() {
@@ -420,6 +667,9 @@ function initLocalDashboard() {
         dashboardScreen.classList.remove("hidden");
         dashboardScreen.classList.add("active");
     }
+
+    // Initialize connection banner
+    updateConnectionBanner('wifi-waiting');
 
     loadDiscoveredDevices();
     loadPairedDevices();
@@ -469,6 +719,9 @@ function enterDashboard(user) {
         dashboardScreen.classList.add("active");
     }
 
+    // Initialize connection banner for authenticated state
+    updateConnectionBanner('wifi-waiting');
+
     if (user.uid) {
         listenForAndroidDevice(user.uid);
     }
@@ -489,6 +742,7 @@ function showLoginScreen() {
     }
 }
 
+// --- Main Initialization ---
 try {
     const saved = localStorage.getItem("linktomac_user");
     if (saved) {
@@ -496,13 +750,13 @@ try {
         if (user && user.uid && user.uid !== "local_user") {
             enterDashboard(user);
         } else {
-            initLocalDashboard();
+            initOnboarding();
         }
     } else {
-        initLocalDashboard();
+        initOnboarding();
     }
 } catch (e) {
-    initLocalDashboard();
+    initOnboarding();
 }
 
 // Tab Switching (Local vs Remote Relay)
@@ -512,16 +766,23 @@ const viewLocal = document.getElementById("view-local");
 const viewRemote = document.getElementById("view-remote");
 
 if (tabLocal && tabRemote && viewLocal && viewRemote) {
+    const setAria = (el, value) => {
+        if (typeof el.setAttribute === "function") el.setAttribute("aria-selected", value);
+    };
     tabLocal.addEventListener("click", () => {
         tabLocal.classList.add("active");
+        setAria(tabLocal, "true");
         tabRemote.classList.remove("active");
+        setAria(tabRemote, "false");
         viewLocal.classList.remove("hidden");
         viewRemote.classList.add("hidden");
     });
 
     tabRemote.addEventListener("click", () => {
         tabRemote.classList.add("active");
+        setAria(tabRemote, "true");
         tabLocal.classList.remove("active");
+        setAria(tabLocal, "false");
         viewRemote.classList.remove("hidden");
         viewLocal.classList.add("hidden");
     });
@@ -548,15 +809,14 @@ function handleGoogleLogin(btn) {
     }
 
     if (btn) {
-        btn.disabled = true;
-        btn.style.opacity = "0.7";
-        btn.innerText = "Opening Browser...";
+        setButtonLoading(btn, true, "Opening Browser...");
     }
 
     window.pywebview.api.google_login().then((result) => {
         if (result && result.uid) {
             enterDashboard({ uid: result.uid, email: result.email });
             showStatus(`Signed in as ${result.email}`, false);
+            localStorage.setItem("linktomac_has_connected", "true");
         } else if (result && result.error) {
             showStatus(`Sign in failed: ${result.error}`, true);
         }
@@ -564,17 +824,7 @@ function handleGoogleLogin(btn) {
         showStatus(`Login error: ${err}`, true);
     }).finally(() => {
         if (btn) {
-            btn.disabled = false;
-            btn.style.opacity = "1";
-            btn.innerHTML = `
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
-                    <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-                    <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
-                    <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
-                </svg>
-                Sign in with Google
-            `;
+            setButtonLoading(btn, false);
         }
     });
 }
@@ -589,6 +839,15 @@ if (btnGoogleLoginRemote) {
     btnGoogleLoginRemote.addEventListener("click", () => handleGoogleLogin(btnGoogleLoginRemote));
 }
 
+// Skip login button
+const btnSkipLogin = document.getElementById("btn-skip-login");
+if (btnSkipLogin) {
+    btnSkipLogin.addEventListener("click", () => {
+        localStorage.setItem("linktomac_onboarding_complete", "true");
+        initLocalDashboard();
+    });
+}
+
 function renderDeviceCard(list, countEl, deviceName, ip, uid, badgeText) {
     const safeName = escapeHtml(deviceName);
     if (countEl) countEl.innerText = "1";
@@ -597,7 +856,7 @@ function renderDeviceCard(list, countEl, deviceName, ip, uid, badgeText) {
         <div class="device-item">
             <div class="device-info">
                 <div class="device-icon">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                         <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
                         <line x1="12" y1="18" x2="12.01" y2="18"></line>
                     </svg>
@@ -641,10 +900,11 @@ function listenForAndroidDevice(uid) {
                 const ip = data.ip || data.localIp || "";
                 firestoreHasDevice = true;
                 renderDeviceCard(list, countEl, deviceName, ip, uid, "Ready (Cloud)");
+                updateConnectionBanner('remote-ready');
             } else {
                 firestoreHasDevice = false;
                 if (countEl) countEl.innerText = "0";
-                list.innerHTML = '<div class="empty-state">Waiting for phone cloud sync...</div>';
+                list.innerHTML = '<div class="empty-state" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line></svg><span>Waiting for phone cloud sync...</span></div>';
             }
         }, (error) => {
             console.error("Firestore sync error:", error);
@@ -665,6 +925,7 @@ window.connectDevice = function(deviceData, sourceBtn = null) {
 
     if (sourceBtn) setButtonLoading(sourceBtn, true, "Linking...");
     showStatus(`Connecting to ${deviceName}...`, false);
+    updateConnectionBanner('reconnecting', deviceName);
 
     try {
         const apiFunc = window.pywebview.api.connect_device || window.pywebview.api.connect_to_ip;
@@ -673,6 +934,7 @@ window.connectDevice = function(deviceData, sourceBtn = null) {
         apiFunc(arg).then((res) => {
             if (res && res.error) {
                 showStatus(`Connection failed: ${res.error}`, true, () => window.connectDevice(deviceData, sourceBtn));
+                updateConnectionBanner('wifi-waiting');
                 if (db && targetUid) {
                     db.collection("users").doc(targetUid).collection("sessions").doc("current").set({
                         active: false,
@@ -711,6 +973,7 @@ window.connectDevice = function(deviceData, sourceBtn = null) {
                             mode: "remote",
                             host: relayHost,
                             port: relayPort,
+                            token: res.token || null,
                             updatedAt: getFirestoreTimestamp()
                         }, { merge: true }).catch((err) => {
                             console.error("Firestore remote session update failed:", err);
@@ -720,9 +983,12 @@ window.connectDevice = function(deviceData, sourceBtn = null) {
 
                 showStatus(`Connected to ${deviceName} (${modeLabel})!`, false);
                 setDisconnectVisible(true);
+                updateConnectionBanner('connected', deviceName, modeLabel);
+                localStorage.setItem("linktomac_has_connected", "true");
             }
         }).catch(err => {
             showStatus(`Could not connect to ${deviceName}: ${err}`, true, () => window.connectDevice(deviceData, sourceBtn));
+            updateConnectionBanner('wifi-waiting');
             if (db && targetUid) {
                 db.collection("users").doc(targetUid).collection("sessions").doc("current").set({
                     active: false,
@@ -737,6 +1003,7 @@ window.connectDevice = function(deviceData, sourceBtn = null) {
     } catch (err) {
         if (sourceBtn) setButtonLoading(sourceBtn, false);
         showStatus(`Connection initiation failed: ${err}`, true);
+        updateConnectionBanner('wifi-waiting');
         if (db && targetUid) {
             db.collection("users").doc(targetUid).collection("sessions").doc("current").set({
                 active: false,
@@ -758,6 +1025,7 @@ if (btnDisconnect) {
             showStatus("Stream disconnected.", false);
             setDisconnectVisible(false);
             activeSession = null;
+            updateConnectionBanner('wifi-waiting');
             if (db && uid) {
                 db.collection("users").doc(uid).collection("sessions").doc("current").set({
                     active: false,
@@ -787,7 +1055,7 @@ function loadPairedDevices() {
                     <div class="device-item">
                         <div class="device-info">
                             <div class="device-icon">
-                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                                     <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
                                     <line x1="12" y1="18" x2="12.01" y2="18"></line>
                                 </svg>
@@ -817,7 +1085,7 @@ function loadPairedDevices() {
             });
         } else {
             if (pairedCount) pairedCount.innerText = "0";
-            pairedList.innerHTML = '<div class="empty-state">No recent devices</div>';
+            pairedList.innerHTML = '<div class="empty-state" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg><span>No recent devices</span></div>';
         }
     }).catch(() => {});
 }
@@ -836,7 +1104,7 @@ window.updateDiscoveredDevices = function(devices) {
                 <div class="device-item">
                     <div class="device-info">
                         <div class="device-icon">
-                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                                 <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
                                 <line x1="12" y1="18" x2="12.01" y2="18"></line>
                             </svg>
@@ -866,7 +1134,7 @@ window.updateDiscoveredDevices = function(devices) {
         });
     } else {
         if (countEl) countEl.innerText = "0";
-        list.innerHTML = '<div class="empty-state">Open LinktoMac on your phone to link automatically.</div>';
+        list.innerHTML = '<div class="empty-state" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg><span>Open LinktoMac on your phone to link automatically.</span></div>';
     }
 };
 

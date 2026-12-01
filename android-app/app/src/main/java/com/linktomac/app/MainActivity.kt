@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var unauthenticatedCard: View
     private lateinit var authenticatedCard: View
     private lateinit var statusText: TextView
+    private var statusDot: View? = null
     private lateinit var userEmailText: TextView
     private var orDivider: View? = null
     private lateinit var signInButton: SignInButton
@@ -77,6 +78,7 @@ class MainActivity : AppCompatActivity() {
     private var sessionListener: ListenerRegistration? = null
     private var pendingRemoteHost: String? = null
     private var pendingRemotePort: Int = 0
+    private var pendingRemoteToken: String? = null
 
     private val mediaProjectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -87,7 +89,7 @@ class MainActivity : AppCompatActivity() {
             if (MirrorService.isStreamingActive && MirrorService.instance != null) {
                 MirrorService.instance?.upgradeToProjection(result.resultCode, data)
             } else {
-                MirrorService.start(this, result.resultCode, data, pendingRemoteHost, pendingRemotePort)
+                MirrorService.start(this, result.resultCode, data, pendingRemoteHost, pendingRemotePort, pendingRemoteToken)
             }
             setStreamingState(true)
         } else {
@@ -135,6 +137,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         statusText = findViewById(R.id.statusText)
+        statusDot = findViewById(R.id.statusDot)
         userEmailText = findViewById(R.id.userEmailText)
         orDivider = findViewById(R.id.orDivider)
         signInButton = findViewById(R.id.signInButton)
@@ -548,15 +551,15 @@ class MainActivity : AppCompatActivity() {
             val displayName = MirrorService.connectedMacName
             connectedMacNameText.text = "Connected to $displayName"
             if (MirrorService.isUsingMediaProjection) {
-                statusText.text = "● Streaming to $displayName (60 FPS)"
+                statusText.text = "Streaming to $displayName (60 FPS)"
             } else {
-                statusText.text = "● Linked to $displayName"
+                statusText.text = "Linked to $displayName"
             }
-            statusText.setTextColor(Color.parseColor("#34C759"))
+            setStatusColor("#34C759")
         } else {
             activeConnectionCard.visibility = View.GONE
-            statusText.text = "● Ready to Link"
-            statusText.setTextColor(Color.parseColor("#34C759"))
+            statusText.text = "Ready to Link"
+            setStatusColor("#34C759")
         }
 
         updateAccessibilityUI()
@@ -569,15 +572,15 @@ class MainActivity : AppCompatActivity() {
             val displayName = if (macName.isNotBlank()) macName else "Mac"
             connectedMacNameText.text = "Connected to $displayName"
             if (MirrorService.isUsingMediaProjection) {
-                statusText.text = "● Streaming to $displayName (60 FPS)"
+                statusText.text = "Streaming to $displayName (60 FPS)"
             } else {
-                statusText.text = "● Linked to $displayName"
+                statusText.text = "Linked to $displayName"
             }
-            statusText.setTextColor(Color.parseColor("#34C759"))
+            setStatusColor("#34C759")
         } else {
             activeConnectionCard.visibility = View.GONE
-            statusText.text = "● Ready to Link"
-            statusText.setTextColor(Color.parseColor("#34C759"))
+            statusText.text = "Ready to Link"
+            setStatusColor("#34C759")
         }
         updateCaptureButtonsVisibility(!MirrorService.isUsingMediaProjection)
     }
@@ -588,19 +591,26 @@ class MainActivity : AppCompatActivity() {
         startCaptureBtn?.visibility = vis
     }
 
+    /** Applies a status color to both the status text and its dot indicator. */
+    private fun setStatusColor(colorHex: String) {
+        val color = Color.parseColor(colorHex)
+        statusText.setTextColor(color)
+        statusDot?.background?.setTint(color)
+    }
+
     private fun updateAccessibilityUI() {
         val enabled = LinktoMacAccessibilityService.isAccessibilityEnabled(this)
         if (enabled) {
             enableA11yBtn.visibility = View.GONE
             controlStatusText.visibility = View.VISIBLE
             controlStatusText.setBackgroundResource(R.drawable.bg_pill_green)
-            controlStatusText.text = "✓ Remote Control: Ready"
+            controlStatusText.text = "Remote Control: Ready"
             controlStatusText.setTextColor(Color.parseColor("#34C759"))
         } else {
             enableA11yBtn.visibility = View.VISIBLE
             controlStatusText.visibility = View.VISIBLE
             controlStatusText.setBackgroundResource(R.drawable.bg_pill_orange)
-            controlStatusText.text = "⚠️ Remote Control: Disabled (Tap to enable)"
+            controlStatusText.text = "Remote Control: Disabled (Tap to enable)"
             controlStatusText.setTextColor(Color.parseColor("#FF9F0A"))
         }
     }
@@ -638,6 +648,7 @@ class MainActivity : AppCompatActivity() {
                     val mode = snapshot.getString("mode") ?: "local"
                     val host = snapshot.getString("host")
                     val port = snapshot.getLong("port")?.toInt() ?: 0
+                    val relayToken = snapshot.getString("token")
 
                     val macIp = snapshot.getString("macIp")
                         ?: snapshot.getString("clientIp")
@@ -652,6 +663,7 @@ class MainActivity : AppCompatActivity() {
                         if (mode == "remote" && !host.isNullOrBlank() && port > 0 && host != "local") {
                             pendingRemoteHost = host
                             pendingRemotePort = port
+                            pendingRemoteToken = relayToken
                             if (!MirrorService.isStreamingActive) {
                                 if (isActivityResumed) {
                                     requestStreamingPermissionsAndStart()
@@ -660,11 +672,12 @@ class MainActivity : AppCompatActivity() {
                                     startMirrorServiceDirectly()
                                 }
                             } else {
-                                MirrorService.instance?.switchToRemote(host, port)
+                                MirrorService.instance?.switchToRemote(host, port, relayToken)
                             }
                         } else {
                             pendingRemoteHost = null
                             pendingRemotePort = 0
+                            pendingRemoteToken = null
                             if (!MirrorService.isStreamingActive) {
                                 if (isActivityResumed) {
                                     requestStreamingPermissionsAndStart()
@@ -679,6 +692,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         pendingRemoteHost = null
                         pendingRemotePort = 0
+                        pendingRemoteToken = null
                         if (MirrorService.isStreamingActive && MirrorService.connectedMacName.contains("Remote")) {
                             MirrorService.instance?.switchToLocal()
                         }
@@ -727,7 +741,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startMirrorServiceDirectly() {
-        MirrorService.startWithoutProjection(this, pendingRemoteHost, pendingRemotePort)
+        MirrorService.startWithoutProjection(this, pendingRemoteHost, pendingRemotePort, pendingRemoteToken)
         setStreamingState(true)
     }
 

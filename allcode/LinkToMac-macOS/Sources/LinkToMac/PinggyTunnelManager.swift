@@ -25,7 +25,6 @@ public final class PinggyTunnelManager: ObservableObject {
     @Published public private(set) var isConnecting: Bool = false
     @Published public private(set) var publicHost: String? = nil
     @Published public private(set) var publicPort: Int? = nil
-    @Published public private(set) var publicURL: String? = nil
     @Published public private(set) var statusMessage: String = "Stopped"
     @Published public private(set) var lastError: String? = nil
 
@@ -37,6 +36,7 @@ public final class PinggyTunnelManager: ObservableObject {
     private var targetIndex: Int = 0
     private var retryTimer: Timer?
     private var watchdogTimer: Timer?
+    private var shouldRestartOnWake = false
 
     // Candidate targets in priority order (free.pinggy.io succeeds when a.pinggy.io is refused)
     private static let targets: [PinggyTarget] = [
@@ -68,7 +68,11 @@ public final class PinggyTunnelManager: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.stopTunnelInternal()
+                guard let self = self else { return }
+                // stopTunnelInternal clears isRunning/isConnecting, so remember
+                // the pre-sleep state to decide whether to restore on wake.
+                self.shouldRestartOnWake = self.isRunning || self.isConnecting
+                self.stopTunnelInternal()
             }
         }
 
@@ -79,7 +83,8 @@ public final class PinggyTunnelManager: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self = self else { return }
-                if self.isRunning {
+                if self.shouldRestartOnWake {
+                    self.shouldRestartOnWake = false
                     self.restartTunnel()
                 }
             }
@@ -134,6 +139,9 @@ public final class PinggyTunnelManager: ObservableObject {
 
         ensureIdentityKey()
         let keyPath = resolvedKeyPath()
+        let configDirectory = NSHomeDirectory() + "/.linktomac"
+        try? FileManager.default.createDirectory(atPath: configDirectory, withIntermediateDirectories: true)
+        let knownHostsPath = configDirectory + "/known_hosts"
 
         let proc = Process()
         let outPipe = Pipe()
@@ -145,8 +153,10 @@ public final class PinggyTunnelManager: ObservableObject {
             "-p", "\(target.port)",
             "-R0:localhost:54921",
             "\(target.user)@\(target.host)",
-            "-o", "StrictHostKeyChecking=no",
-            "-o", "UserKnownHostsFile=/dev/null",
+            // TOFU preserves usability on first connection while detecting a
+            // changed relay host key on every later connection.
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "UserKnownHostsFile=\(knownHostsPath)",
             "-o", "ServerAliveInterval=15",
             "-o", "ServerAliveCountMax=3",
             "-o", "ExitOnForwardFailure=yes",
@@ -207,14 +217,24 @@ public final class PinggyTunnelManager: ObservableObject {
 
     private func handleIncomingOutput(_ chunk: String) {
         lineBuffer.append(chunk)
+        // ssh output arrives in arbitrarily split reads; the endpoint URL can
+        // straddle a chunk boundary, so always parse the accumulated buffer
+        // (kept bounded) rather than the individual chunk.
+        if lineBuffer.count > 16 * 1024 {
+            lineBuffer = String(lineBuffer.suffix(16 * 1024))
+        }
 
-        let cleanChunk = Self.stripAnsiCodes(chunk)
-        if let endpoint = Self.extractTunnelEndpoint(from: cleanChunk) {
+        let cleanedBuffer = Self.stripAnsiCodes(lineBuffer)
+        if let endpoint = Self.extractTunnelEndpoint(from: cleanedBuffer) {
+            // The accumulated buffer keeps matching on every later stdout
+            // chunk. Publish only a real transition, not the same endpoint
+            // hundreds of times (which also re-renders every relay observer).
+            let changed = !isRunning || publicHost != endpoint.host || publicPort != endpoint.port
+            guard changed else { return }
             watchdogTimer?.invalidate()
             watchdogTimer = nil
             self.publicHost = endpoint.host
             self.publicPort = endpoint.port
-            self.publicURL = endpoint.url
             self.isRunning = true
             self.isConnecting = false
             self.statusMessage = "Relay Active: \(endpoint.host):\(endpoint.port)"
@@ -225,12 +245,13 @@ public final class PinggyTunnelManager: ObservableObject {
 
     private func handleProcessExited(code: Int32) {
         let wasRunning = isRunning
+        let wasConnecting = isConnecting
         stopTunnelInternal()
 
         if wasRunning {
             statusMessage = "Tunnel dropped (exit \(code)). Reconnecting in 3s..."
             scheduleRetry(seconds: 3.0)
-        } else if isConnecting {
+        } else if wasConnecting {
             print("[PinggyTunnelManager] Target \(targetIndex) failed with exit code \(code)")
             targetIndex += 1
             connectToCurrentTarget()
@@ -251,10 +272,14 @@ public final class PinggyTunnelManager: ObservableObject {
         process = nil
         stdoutPipe = nil
         stdinPipe = nil
+        lineBuffer = ""
+        // Clear the connecting flag too: otherwise a user-initiated stop during
+        // connection is treated as a target failure and handleProcessExited
+        // respawns ssh against the next target after the user cancelled.
         isRunning = false
+        isConnecting = false
         publicHost = nil
         publicPort = nil
-        publicURL = nil
     }
 
     private func scheduleRetry(seconds: Double = 10.0) {
@@ -296,7 +321,9 @@ public final class PinggyTunnelManager: ObservableObject {
 
     // MARK: - VT100/ANSI Code Stripping & URL Parsing
     public static func stripAnsiCodes(_ input: String) -> String {
-        let pattern = #"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]|\r"#
+        // CSI sequences, OSC titles, 2-char Fe escapes (@-Z, \-_), DECSC/DECRC
+        // style ESC+digit (=><), charset designations ESC ( 0 / ESC ) B, and CR.
+        let pattern = #"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b[@-Z\\-_]|\x1b[0-9=><]|\x1b[()][0-9A-Za-z]|\r"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
             return input
         }
@@ -307,14 +334,34 @@ public final class PinggyTunnelManager: ObservableObject {
     public static func extractTunnelEndpoint(from text: String) -> (host: String, port: Int, url: String)? {
         let cleaned = stripAnsiCodes(text)
 
-        // Matches both "tcp://<host>:<port>" and standard pinggy hostnames with ports
-        let pattern = #"(?:tcp:\/\/)?([a-zA-Z0-9_\-\.]+pinggy[a-zA-Z0-9_\-\.]*\.[a-z]{2,}|(?:[a-zA-Z0-9_\-]+\.)+[a-zA-Z]{2,}):([0-9]{2,5})"#
+        // Matches both "tcp://<host>:<port>" and standard pinggy hostnames with ports.
+        // (?!\d) rejects truncated ports (e.g. ":100000" must not read as ":10000").
+        let pattern = #"(?:tcp:\/\/)?([a-zA-Z0-9_\-\.]+pinggy[a-zA-Z0-9_\-\.]*\.[a-z]{2,}|(?:[a-zA-Z0-9_\-]+\.)+[a-zA-Z]{2,}):([0-9]{2,5})(?!\d)"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
             return nil
         }
 
         let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
-        if let match = regex.firstMatch(in: cleaned, options: [], range: range) {
+        let matches = regex.matches(in: cleaned, options: [], range: range)
+        // Banner lines like "Connected to free.pinggy.io:443 via SSH" also match
+        // the host:port shape, so prefer the explicit "tcp://" endpoint if present.
+        // The banner line also arrives BEFORE the tcp:// forward line (the SSH
+        // transport connects first), so a bare banner would otherwise be adopted
+        // as the tunnel endpoint for the whole session. The reverse-tunnel
+        // endpoint never equals a dial target (it is a per-session subdomain with
+        // a random port), so exact dial targets are rejected outright.
+        let eligible = matches.filter { m in
+            guard let hostRange = Range(m.range(at: 1), in: cleaned),
+                  let portRange = Range(m.range(at: 2), in: cleaned),
+                  let port = Int(cleaned[portRange]) else { return true }
+            let host = String(cleaned[hostRange])
+            return !Self.targets.contains { $0.host == host && $0.port == port }
+        }
+        let match = eligible.first { m in
+            guard let r = Range(m.range, in: cleaned) else { return false }
+            return cleaned[r].hasPrefix("tcp://")
+        } ?? eligible.first
+        if let match = match {
             guard let hostRange = Range(match.range(at: 1), in: cleaned),
                   let portRange = Range(match.range(at: 2), in: cleaned),
                   let port = Int(cleaned[portRange]),
@@ -322,7 +369,7 @@ public final class PinggyTunnelManager: ObservableObject {
                 return nil
             }
             let host = String(cleaned[hostRange])
-            let fullMatchRange = Range(match.range(at: 0), in: cleaned)!
+            let fullMatchRange = Range(match.range, in: cleaned)!
             let fullString = String(cleaned[fullMatchRange])
             return (host: host, port: port, url: fullString)
         }

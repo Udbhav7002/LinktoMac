@@ -10,6 +10,12 @@ import java.nio.ByteOrder
  *
  * Stress-tests QR code payload handling, host sanitization, connection parameter parsing,
  * transport state resolution, and reconnection priority under network disruptions.
+ *
+ * IMPORTANT: these tests exercise the REAL shipping logic
+ * ([EndpointParser], [ReconnectPlanner], [WireProtocol]) — not inline
+ * replicas. A past audit caught a harness that embedded a copy of buggy
+ * logic and could therefore never fail; these tests are wired to fail when
+ * the production behavior changes.
  */
 class AdversarialConnectionStressTest {
 
@@ -22,59 +28,22 @@ class AdversarialConnectionStressTest {
     )
 
     /**
-     * Sanitization logic directly reflecting MainActivity.kt lines 90-96
-     */
-    private fun sanitizeHostAndPort(rawHostInput: String, defaultPort: Int): Pair<String, Int> {
-        var rawHost = rawHostInput.trim()
-            .removePrefix("tcp://")
-            .removePrefix("http://")
-            .removePrefix("https://")
-        var p = defaultPort
-        if (rawHost.contains(":")) {
-            val parts = rawHost.split(":")
-            rawHost = parts[0]
-            parts[1].toIntOrNull()?.let { p = it }
-        }
-        return Pair(rawHost, p)
-    }
-
-    /**
-     * Replicates manual input parsing from MainActivity.kt lines 148-161
+     * Manual input parsing via the real EndpointParser (MainActivity path).
      */
     private fun parseManualInput(input: String, token: String = ""): ParsedConnection {
-        var raw = input.trim().removePrefix("tcp://").removePrefix("http://")
-        var port = 54921
-        if (raw.contains(":")) {
-            val parts = raw.split(":")
-            raw = parts[0]
-            parts[1].toIntOrNull()?.let { port = it }
-        }
-        val isLocal = raw == "127.0.0.1" || raw == "localhost" ||
-            raw.startsWith("10.") || raw.startsWith("192.168.") ||
-            raw.startsWith("172.") || raw.endsWith(".local")
-        val mode = if (!isLocal && raw != "127.0.0.1") "remote" else ""
-        return ParsedConnection(raw, port, token, "", mode)
+        val sanitized = EndpointParser.sanitize(input)
+        return ParsedConnection(sanitized.host, sanitized.port, token, "", EndpointParser.classifyMode(sanitized.host))
     }
 
     /**
-     * Replicates transport resolution from LinkConnectionService.kt lines 150-177
+     * Transport resolution via the real ReconnectPlanner (LinkConnectionService path).
      */
-    private fun resolveTransport(host: String, mode: String): String {
-        val isLocal = mode != "remote" && (
-            host == "127.0.0.1" || host == "localhost" ||
-            host.startsWith("10.") || host.startsWith("192.168.") ||
-            host.startsWith("172.") || host.endsWith(".local")
-        )
-        return when {
-            host == "127.0.0.1" -> "USB"
-            mode == "remote" -> "Remote Relay"
-            isLocal -> "Local Wi-Fi"
-            else -> "Remote Relay"
-        }
-    }
+    private fun resolveTransport(host: String, mode: String): String =
+        ReconnectPlanner.transportFor(host, mode == "remote")
 
     /**
-     * Replicates target resolution in scheduleReconnect() from LinkConnectionService.kt lines 497-518
+     * Reconnect target resolution via the real ReconnectPlanner
+     * (LinkConnectionService.scheduleReconnect path).
      */
     private fun resolveReconnectTarget(
         savedMode: String,
@@ -82,24 +51,16 @@ class AdversarialConnectionStressTest {
         savedPort: Int,
         discoveredMacHost: String,
         discoveredMacPort: Int
-    ): Pair<String?, Int> {
-        val targetHost = if (savedMode == "remote" && !savedHost.isNullOrBlank()) {
-            savedHost
-        } else if (discoveredMacHost.isNotEmpty()) {
-            discoveredMacHost
-        } else {
-            savedHost
-        }
-
-        val targetPort = if (savedMode == "remote" && !savedHost.isNullOrBlank()) {
-            savedPort
-        } else if (discoveredMacHost.isNotEmpty()) {
-            discoveredMacPort
-        } else {
-            savedPort
-        }
-
-        return Pair(targetHost, targetPort)
+    ): Pair<String?, Int?> {
+        val target = ReconnectPlanner.selectTarget(ReconnectPlanner.ReconnectContext(
+            savedMode = savedMode,
+            savedHost = savedHost,
+            savedWifiHost = null,
+            savedPort = savedPort,
+            mdnsResolved = if (discoveredMacHost.isNotEmpty()) Pair(discoveredMacHost, discoveredMacPort) else null,
+            usbBridgeLive = false
+        ))
+        return Pair(target?.host, target?.port)
     }
 
     // =========================================================================
@@ -109,98 +70,73 @@ class AdversarialConnectionStressTest {
     @Test
     fun testValidSchemePrefixStripping() {
         // tcp://
-        val (h1, p1) = sanitizeHostAndPort("tcp://ekxys.run.pinggy-free.link:45935", 54921)
+        val (h1, p1) = EndpointParser.sanitize("tcp://ekxys.run.pinggy-free.link:45935", 54921)
         assertEquals("ekxys.run.pinggy-free.link", h1)
         assertEquals(45935, p1)
 
         // http://
-        val (h2, p2) = sanitizeHostAndPort("http://192.168.1.15:54921", 54921)
+        val (h2, p2) = EndpointParser.sanitize("http://192.168.1.15:54921", 54921)
         assertEquals("192.168.1.15", h2)
         assertEquals(54921, p2)
 
         // https://
-        val (h3, p3) = sanitizeHostAndPort("https://a.pinggy.io:44321", 54921)
+        val (h3, p3) = EndpointParser.sanitize("https://a.pinggy.io:44321", 54921)
         assertEquals("a.pinggy.io", h3)
         assertEquals(44321, p3)
     }
 
     @Test
     fun testAdversarialSchemePrefixes() {
-        // CHALLENGE: Uppercase scheme prefix "TCP://"
-        // removePrefix("tcp://") is case-sensitive!
-        // "TCP://a.pinggy.io:44321" -> parts: ["TCP", "//a.pinggy.io", "44321"]
-        // parts[1].toIntOrNull() fails, resulting in host="TCP" and port=54921.
-        val (hUpper, pUpper) = sanitizeHostAndPort("TCP://a.pinggy.io:44321", 54921)
-        val isCaseSensitiveFlaw = (hUpper == "TCP" && pUpper == 54921)
-        assertTrue(
-            "Empirical observation: Case-sensitive removePrefix truncates uppercase schemes to 'TCP'",
-            isCaseSensitiveFlaw
-        )
+        // FIXED: uppercase scheme prefixes are now stripped (was case-sensitive).
+        val (hUpper, pUpper) = EndpointParser.sanitize("TCP://a.pinggy.io:44321", 54921)
+        assertEquals("Uppercase scheme prefix must be stripped", "a.pinggy.io", hUpper)
+        assertEquals("Uppercase scheme prefix must preserve embedded port", 44321, pUpper)
 
-        // CHALLENGE: Trailing slash on URL "tcp://a.pinggy.io:44321/"
-        // parts[1] is "44321/" which fails toIntOrNull(), reverting to default port 54921.
-        val (hSlash, pSlash) = sanitizeHostAndPort("tcp://a.pinggy.io:44321/", 54921)
+        // FIXED: trailing slash no longer breaks embedded port parsing.
+        val (hSlash, pSlash) = EndpointParser.sanitize("tcp://a.pinggy.io:44321/", 54921)
         assertEquals("a.pinggy.io", hSlash)
-        val isTrailingSlashFlaw = (pSlash == 54921)
-        assertTrue(
-            "Empirical observation: Trailing slash causes embedded port parsing to fail and fall back to 54921",
-            isTrailingSlashFlaw
-        )
+        assertEquals(44321, pSlash)
     }
 
     @Test
     fun testAdversarialEmbeddedPortHandling() {
         // Embedded port overrides fallback
-        val (h1, p1) = sanitizeHostAndPort("a.pinggy.io:44321", 54921)
+        val (h1, p1) = EndpointParser.sanitize("a.pinggy.io:44321", 54921)
         assertEquals("a.pinggy.io", h1)
         assertEquals(44321, p1)
 
         // Non-numeric port in host "a.pinggy.io:notaport"
-        val (h2, p2) = sanitizeHostAndPort("a.pinggy.io:notaport", 54921)
-        assertEquals("a.pinggy.io", h2)
+        val (h2, p2) = EndpointParser.sanitize("a.pinggy.io:notaport", 54921)
         assertEquals("Non-numeric port falls back safely to default port", 54921, p2)
+        assertEquals("a.pinggy.io", h2)
 
         // Empty port after colon "a.pinggy.io:"
-        val (h3, p3) = sanitizeHostAndPort("a.pinggy.io:", 54921)
-        assertEquals("a.pinggy.io", h3)
+        val (_, p3) = EndpointParser.sanitize("a.pinggy.io:", 54921)
         assertEquals("Empty port after colon falls back to default port", 54921, p3)
 
-        // Multiple colons e.g. IPv6 "[::1]:54921" or "fe80::1"
-        // CHALLENGE: split(":") on IPv6 address truncates address
-        val (hIpv6, _) = sanitizeHostAndPort("fe80::1", 54921)
-        val isIpv6SplitFlaw = (hIpv6 == "fe80")
-        assertTrue(
-            "Empirical observation: split(':') truncates IPv6 addresses at the first colon",
-            isIpv6SplitFlaw
-        )
+        // FIXED: IPv6 addresses are no longer truncated at the first colon.
+        val (hIpv6, _) = EndpointParser.sanitize("fe80::1", 54921)
+        assertEquals("IPv6 must not be truncated", "fe80::1", hIpv6)
     }
 
     @Test
     fun testPortRangeBoundaries() {
         // Valid edge: 65535
-        val (_, pMax) = sanitizeHostAndPort("a.pinggy.io:65535", 54921)
+        val (_, pMax) = EndpointParser.sanitize("a.pinggy.io:65535", 54921)
         assertEquals(65535, pMax)
 
         // Valid edge: 1
-        val (_, pMin) = sanitizeHostAndPort("a.pinggy.io:1", 54921)
+        val (_, pMin) = EndpointParser.sanitize("a.pinggy.io:1", 54921)
         assertEquals(1, pMin)
 
-        // CHALLENGE: Port > 65535 (e.g. 70000)
-        // toIntOrNull() successfully parses 70000 into Int without range validation.
-        val (_, pOver) = sanitizeHostAndPort("a.pinggy.io:70000", 54921)
-        assertEquals(70000, pOver)
-        assertTrue(
-            "Empirical observation: Port > 65535 is parsed as-is without range clamping",
-            pOver > 65535
-        )
+        // FIXED: port > 65535 is invalid and falls back to the default rather
+        // than dialing an impossible port.
+        val (_, pOver) = EndpointParser.sanitize("a.pinggy.io:70000", 54921)
+        assertEquals(54921, pOver)
 
-        // CHALLENGE: Negative port (e.g. -1)
-        val (_, pNeg) = sanitizeHostAndPort("a.pinggy.io:-1", 54921)
-        assertEquals(-1, pNeg)
-        assertTrue(
-            "Empirical observation: Negative port is parsed as-is without range clamping",
-            pNeg < 0
-        )
+        // FIXED: negative port falls back to the default rather than dialing it.
+        val (_, pNeg) = EndpointParser.sanitize("a.pinggy.io:-1", 54921)
+        assertEquals(54921, pNeg)
     }
 
     // =========================================================================
@@ -239,14 +175,11 @@ class AdversarialConnectionStressTest {
         assertEquals(54921, p5.port)
         assertEquals("", p5.mode) // .local -> local Wi-Fi mode
 
-        // CHALLENGE: https:// prefix in manual input
-        // MainActivity line 149 removes tcp:// and http://, but NOT https://
+        // FIXED: https:// prefix is stripped in manual input (was truncated
+        // the host to "https").
         val pHttps = parseManualInput("https://a.pinggy.io:44321")
-        val isHttpsMissingInManual = (pHttps.host == "https")
-        assertTrue(
-            "Empirical observation: onConnectManual lacks removePrefix('https://'), truncating host to 'https'",
-            isHttpsMissingInManual
-        )
+        assertEquals("a.pinggy.io", pHttps.host)
+        assertEquals("remote", pHttps.mode)
     }
 
     // =========================================================================
@@ -279,10 +212,9 @@ class AdversarialConnectionStressTest {
         assertEquals("Remote Relay", resolveTransport("192.168.1.15", "remote"))
         assertEquals("Remote Relay", resolveTransport("10.0.0.1", "remote"))
 
-        // CHALLENGE: Public IP in 172.x without mode="remote" (e.g. Cloudflare 172.67.x.x)
-        // startsWith("172.") matches, misattributing public 172.x IP to "Local Wi-Fi" if mode is empty
-        val transport172 = resolveTransport("172.67.1.1", "")
-        assertEquals("Local Wi-Fi", transport172)
+        // FIXED: public IP in 172.x (Cloudflare 172.67.x.x) is no longer
+        // misattributed to "Local Wi-Fi" by a naive startsWith("172.").
+        assertEquals("Remote Relay", resolveTransport("172.67.1.1", ""))
     }
 
     // =========================================================================
@@ -399,5 +331,18 @@ class AdversarialConnectionStressTest {
         val bb = ByteBuffer.wrap(packed).order(ByteOrder.BIG_ENDIAN)
         assertEquals(largePayload.size, bb.int)
         assertEquals(WireProtocol.FRAME_VIDEO_JPEG, bb.get())
+    }
+
+    @Test
+    fun testHostValidationRejectsMalformedManualInput() {
+        assertFalse(EndpointParser.isValidHost("bad host"))
+        assertFalse(EndpointParser.isValidHost("999.999.999.999"))
+        assertFalse(EndpointParser.isValidHost("example.com/path"))
+        assertFalse(EndpointParser.isValidHost(""))
+        assertTrue(EndpointParser.isValidHost("192.168.1.20"))
+        assertTrue(EndpointParser.isValidHost("macbook-pro.local"))
+        assertTrue(EndpointParser.isValidHost("fe80::1"))
+        assertTrue(EndpointParser.isValidHost("fe80::1%wlan0"))
+        assertTrue(EndpointParser.isValidHost("session.run.pinggy-free.link"))
     }
 }

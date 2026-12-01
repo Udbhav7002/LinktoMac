@@ -148,7 +148,7 @@ class LinktoMacMenuBarApp(rumps.App):
             self._paired_submenu.add(item)
         else:
             for device in devices:
-                item = rumps.MenuItem(f"📱 {device['name']} ({device['ip']})")
+                item = rumps.MenuItem(f"{device['name']} ({device['ip']})")
                 submenu = rumps.MenuItem("")
                 submenu.add(rumps.MenuItem(
                     "Mirror", 

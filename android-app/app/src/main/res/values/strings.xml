@@ -9,6 +9,34 @@
     <string name="btn_sign_out">Sign Out</string>
     <string name="accessibility_service_desc">Enables remote touch, swipe, and navigation control from your Mac.</string>
     <string name="btn_enable_control">Enable Remote Control</string>
-    <string name="status_control_enabled">Remote Control: Enabled</string>
-    <string name="status_control_disabled">Remote Control: Needs Permission</string>
+    <string name="status_control_enabled">Remote Control: Ready</string>
+    <string name="status_control_disabled">Remote Control: Disabled (Tap to enable)</string>
+
+    <!-- Brand -->
+    <string name="tagline_local_private">Local &amp; private</string>
+
+    <!-- Sign-in card -->
+    <string name="label_get_started">GET STARTED</string>
+    <string name="signin_headline">Sign in to link your Mac</string>
+    <string name="signin_body">Use the same Google Account on both your Mac and phone. Your phone will be detected automatically.</string>
+    <string name="signin_hint_local_mode">Or use Local Mode — Wi-Fi &amp; USB only, no account needed</string>
+
+    <!-- Account row -->
+    <string name="label_google_account">GOOGLE ACCOUNT</string>
+    <string name="placeholder_email">user@gmail.com</string>
+
+    <!-- Status hero -->
+    <string name="status_ready_to_link">Ready to Link</string>
+    <string name="status_ready_subtext">Open LinktoMac on your Mac and click Mirror to begin.</string>
+    <string name="btn_start_mirroring">Start Screen Mirroring (60 FPS)</string>
+
+    <!-- Active connection -->
+    <string name="label_mirror_active">MIRROR ACTIVE</string>
+    <string name="label_connected_to_mac">Connected to Mac</string>
+    <string name="label_mirroring_active_body">Your screen is currently mirrored to your Mac.</string>
+    <string name="btn_disconnect_mac">Disconnect Mac</string>
+
+    <!-- Footer -->
+    <string name="label_how_it_works">HOW IT WORKS</string>
+    <string name="how_it_works_body">1. Sign in with the same Google Account on Mac &amp; phone.\n2. Both devices connect directly over your local network.\n3. Screen and input latency stays under 2 milliseconds.</string>
 </resources>

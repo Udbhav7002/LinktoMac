@@ -10,7 +10,6 @@ dist/
 *.spec
 *.app/
 *.dmg
-!public/downloads/LinkToMac.dmg
 *.zip
 .Python
 env/
@@ -30,8 +29,11 @@ venv/
 **/build/
 **/bin/
 *.apk
-!public/downloads/LinkToMac.apk
 *.ap_
+
+# Build artifacts
+runnables/
+public/downloads/
 
 
 # C++ Build

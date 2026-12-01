@@ -24,26 +24,40 @@ class LinkNotificationService : NotificationListenerService() {
     companion object {
         private var instance: LinkNotificationService? = null
         private val replyActions = ConcurrentHashMap<String, ReplyActionHolder>()
-        var currentMediaTitle: String = "Nothing Playing"
-        var currentMediaArtist: String = "Android Media"
+        var currentMediaTitle: String = StatusCatalog.S.MEDIA_NOTHING_PLAYING
+        var currentMediaArtist: String = StatusCatalog.S.MEDIA_UNKNOWN_ARTIST
 
-        fun performInlineReply(context: Context, key: String, replyText: String) {
-            val holder = replyActions[key] ?: return
+        /// Returns whether the reply was actually handed to the system — the
+        /// service relays this as NOTIFICATION_REPLY_ACK so the Mac can tell
+        /// "sent" from "failed" (T20, Mac fixlist).
+        fun performInlineReply(context: Context, key: String, replyText: String): Boolean {
+            // One-shot: remove the holder so a repeated reply cannot double-send
+            // and stale entries do not accumulate forever.
+            val holder = replyActions.remove(key) ?: run {
+                android.util.Log.w("LinkNotif", "Quick reply for unknown/expired notification key=$key")
+                return false
+            }
             val intent = Intent()
             val bundle = Bundle()
             for (remoteInput in holder.remoteInputs) {
                 bundle.putCharSequence(remoteInput.resultKey, replyText)
             }
             RemoteInput.addResultsToIntent(holder.remoteInputs, intent, bundle)
-            try {
+            return try {
                 holder.pendingIntent.send(context, 0, intent)
-            } catch (_: Exception) {}
+                true
+            } catch (e: Exception) {
+                android.util.Log.w("LinkNotif", "Quick reply PendingIntent send failed: ${e.message}")
+                false
+            }
         }
 
         fun dismissNotification(key: String) {
             try {
                 instance?.cancelNotification(key)
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                android.util.Log.w("LinkNotif", "Remote dismissal failed for $key: ${e.message}")
+            }
         }
     }
 
@@ -54,10 +68,10 @@ class LinkNotificationService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        guardSbn(sbn) ?: return
+        if (sbn == null) return
         updateActiveMediaSession()
 
-        val notif = sbn!!.notification
+        val notif = sbn.notification
         if ((notif.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
         if (sbn.packageName == packageName || sbn.packageName == "com.android.systemui") return
 
@@ -124,11 +138,20 @@ class LinkNotificationService : NotificationListenerService() {
             val first = controllers.firstOrNull()
             val meta = first?.metadata
             if (meta != null) {
-                currentMediaTitle = meta.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Playing Media"
+                currentMediaTitle = meta.getString(MediaMetadata.METADATA_KEY_TITLE)
+                    ?: StatusCatalog.S.MEDIA_PLAYING_FALLBACK
                 currentMediaArtist = meta.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
+            } else {
+                // No active session = playback stopped: report it instead of
+                // pinning the stale last track as if it were still playing
+                // (Mac fixlist T18 — the Mac resets its media remote on this).
+                currentMediaTitle = StatusCatalog.S.MEDIA_NOTHING_PLAYING
+                currentMediaArtist = StatusCatalog.S.MEDIA_UNKNOWN_ARTIST
             }
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            // Media-session enumeration needs the listener binding + Notification
+            // permission; keep the last known title rather than crashing.
+            android.util.Log.w("LinkNotif", "Media session read failed: ${e.message}")
+        }
     }
-
-    private fun guardSbn(sbn: StatusBarNotification?): StatusBarNotification? = sbn
 }

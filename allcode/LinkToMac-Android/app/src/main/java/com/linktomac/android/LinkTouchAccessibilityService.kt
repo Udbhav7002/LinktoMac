@@ -64,6 +64,93 @@ class LinkTouchAccessibilityService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 
+    // ---------------------------------------------------------------
+    // Continuous remote drag (Mac mouse drag / swipe)
+    //
+    // The Mac streams REMOTE_TOUCH began/moved/ended with normalized
+    // coordinates. Points accumulate here and dispatch as ONE stroke
+    // through the whole path on release — the system interpolates the
+    // motion, so drags and swipes feel native instead of teleporting.
+    // ---------------------------------------------------------------
+
+    private val dragPoints = java.util.Collections.synchronizedList(mutableListOf<Pair<Float, Float>>())
+
+    private fun denorm(normX: Float, normY: Float): Pair<Float, Float> {
+        val width = resources.displayMetrics.widthPixels
+        val height = resources.displayMetrics.heightPixels
+        return Pair(
+            (normX * width).coerceIn(0f, width.toFloat()),
+            (normY * height).coerceIn(0f, height.toFloat())
+        )
+    }
+
+    fun beginRemoteDrag(normX: Float, normY: Float): Boolean {
+        synchronized(dragPoints) { dragPoints.clear() }
+        dragPoints.add(denorm(normX, normY))
+        return true
+    }
+
+    fun continueRemoteDrag(normX: Float, normY: Float): Boolean {
+        val p = denorm(normX, normY)
+        val last = synchronized(dragPoints) { dragPoints.lastOrNull() }
+        // Drop sub-pixel jitter so the stroke stays clean.
+        if (last == null) {
+            dragPoints.add(p)
+        } else if (Math.abs(p.first - last.first) + Math.abs(p.second - last.second) > 3f) {
+            dragPoints.add(p)
+        }
+        return true
+    }
+
+    fun endRemoteDrag(): Boolean {
+        val pts = synchronized(dragPoints) { dragPoints.toList() }
+        synchronized(dragPoints) { dragPoints.clear() }
+        if (pts.isEmpty()) return false
+        if (pts.size == 1) {
+            // Press + release without movement is a tap.
+            val (x, y) = pts[0]
+            val width = resources.displayMetrics.widthPixels.toFloat()
+            val height = resources.displayMetrics.heightPixels.toFloat()
+            return performNormalizedTap(x / width, y / height)
+        }
+        val path = Path().apply {
+            moveTo(pts.first().first, pts.first().second)
+            for (i in 1 until pts.size) {
+                lineTo(pts[i].first, pts[i].second)
+            }
+        }
+        val duration = (pts.size * 16L).coerceIn(80L, 3000L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGesture(gesture, null, null)
+    }
+
+    fun cancelRemoteDrag() {
+        synchronized(dragPoints) { dragPoints.clear() }
+    }
+
+    /**
+     * Trackpad-style scroll: a short vertical swipe through (normX, normY).
+     * deltaNormY is in screen-height fractions; positive = content scrolls
+     * down (finger moves down), negative = content scrolls up (finger up).
+     */
+    fun performNormalizedScroll(normX: Float, normY: Float, deltaNormY: Float): Boolean {
+        if (Math.abs(deltaNormY) < 0.005f) return false
+        val (x, y) = denorm(normX, normY)
+        val distance = deltaNormY * resources.displayMetrics.heightPixels
+        // Clamp a single scroll tick to a finger-plausible swipe length.
+        val clamped = distance.coerceIn(-resources.displayMetrics.heightPixels * 0.4f,
+                                        resources.displayMetrics.heightPixels * 0.4f)
+        val path = Path().apply {
+            moveTo(x, y)
+            lineTo(x, y + clamped)
+        }
+        val duration = 220L
+        val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        return dispatchGesture(gesture, null, null)
+    }
+
     /**
      * Performs a global accessibility navigation action (Home, Back, Recents, Notifications).
      *

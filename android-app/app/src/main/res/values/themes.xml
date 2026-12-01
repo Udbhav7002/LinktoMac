@@ -1,13 +1,19 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Quiet Premium light — follows system appearance (like the Mac app) -->
     <style name="Theme.LinktoMacCompanion" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">#0A84FF</item>
-        <item name="colorPrimaryVariant">#005ECB</item>
-        <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="colorSecondary">#0A84FF</item>
-        <item name="colorSecondaryVariant">#005ECB</item>
-        <item name="colorOnSecondary">#FFFFFF</item>
-        <item name="android:statusBarColor">#09090E</item>
-        <item name="android:navigationBarColor">#171721</item>
-        <item name="android:windowBackground">#171721</item>
+        <item name="colorPrimary">@color/accent</item>
+        <item name="colorPrimaryVariant">@color/accent_pressed</item>
+        <item name="colorOnPrimary">@color/on_accent</item>
+        <item name="colorSecondary">@color/accent</item>
+        <item name="colorSecondaryVariant">@color/accent_pressed</item>
+        <item name="colorOnSecondary">@color/on_accent</item>
+        <item name="android:colorBackground">@color/canvas</item>
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:statusBarColor">@color/canvas</item>
+        <item name="android:navigationBarColor">@color/canvas</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">true</item>
+        <item name="android:textColor">@color/text_primary</item>
+        <item name="fontFamily">sans-serif</item>
     </style>
 </resources>
