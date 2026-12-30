@@ -30,6 +30,10 @@ struct NotificationsWorkspaceView: View {
                 .background(LinkTheme.warning.opacity(0.10))
             }
 
+            if !conn.mutedApps.isEmpty {
+                mutedAppsBar
+            }
+
             if conn.notifications.isEmpty {
                 EmptyStateView(
                     icon: "bell",
@@ -45,18 +49,63 @@ struct NotificationsWorkspaceView: View {
                     }
                     .padding(.horizontal, LS.xxl)
                     .padding(.bottom, LS.xxl)
-                    .frame(maxWidth: 1000)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
         .background(LinkTheme.canvas)
     }
 
+    private var mutedAppsBar: some View {
+        HStack(spacing: LS.s) {
+            Label("Muted", systemImage: "bell.slash")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: LS.s) {
+                    ForEach(conn.mutedApps.sorted(), id: \.self) { packageName in
+                        HStack(spacing: LS.xs) {
+                            Text(packageName)
+                                .font(.caption)
+                                .lineLimit(1)
+                            Button("Unmute") {
+                                conn.mutedApps.remove(packageName)
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(LinkTheme.accent)
+                            .accessibilityLabel("Unmute \(packageName)")
+                        }
+                        .padding(.horizontal, LS.s)
+                        .padding(.vertical, LS.xs)
+                        .background(LinkTheme.surface)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(LinkTheme.hairline, lineWidth: 1))
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, LS.xxl)
+        .padding(.vertical, LS.s)
+        .background(LinkTheme.surfaceAlt)
+    }
+
     private func notificationCard(_ item: AndroidNotificationItem) -> some View {
-        MacCard {
+        let detectedURLs = NotificationURLDetector.urls(in: item.body)
+        return MacCard {
             VStack(alignment: .leading, spacing: LS.m) {
                 HStack(alignment: .top, spacing: LS.m) {
-                    AvatarView(name: item.appName, size: 36)
+                    if let icon = NotificationIconCache.image(for: item.packageName, base64: item.appIconBase64) {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .scaledToFit()
+                            .frame(width: 36, height: 36)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .accessibilityHidden(true)
+                    } else {
+                        AvatarView(name: item.appName, size: 36)
+                    }
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
                             Text(item.appName).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -73,6 +122,37 @@ struct NotificationsWorkspaceView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
+                if !detectedURLs.isEmpty {
+                    VStack(alignment: .leading, spacing: LS.xs) {
+                        ForEach(detectedURLs, id: \.absoluteString) { url in
+                            HStack(spacing: LS.s) {
+                                Image(systemName: "link")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                if let host = url.host, !host.isEmpty {
+                                    Text(host)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Button("Open on Mac") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                                Text("·")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Button("Open on phone") {
+                                    ClipboardSyncManager.shared.handoffURLToAndroid(url.absoluteString)
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                                .disabled(!conn.isConnected)
+                            }
+                        }
+                    }
+                }
                 HStack(spacing: LS.s) {
                     if let code = item.otpCode, !code.isEmpty {
                         Button("Copy code \(code)") { copy(code) }
@@ -82,8 +162,7 @@ struct NotificationsWorkspaceView: View {
                     Spacer()
                     Menu {
                         Button("Mute \(item.appName)") {
-                            conn.mutedApps.insert(item.packageName)
-                            conn.notifications.removeAll { $0.packageName == item.packageName }
+                            mute(item.packageName)
                         }
                         Button("Dismiss", role: .destructive) {
                             conn.dismissNotification(notificationId: item.id)
@@ -107,7 +186,11 @@ struct NotificationsWorkspaceView: View {
                             set: { replyDrafts[item.id] = $0 }
                         ))
                         .textFieldStyle(.roundedBorder)
-                        .onSubmit { reply(to: item.id) }
+                        .onSubmit {
+                            if conn.isConnected {
+                                reply(to: item.id)
+                            }
+                        }
                         Button("Reply") { reply(to: item.id) }
                             .disabled(!conn.isConnected || (replyDrafts[item.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
@@ -119,14 +202,23 @@ struct NotificationsWorkspaceView: View {
                 Button("Copy code") { copy(code) }
             }
             Button("Mute \(item.appName)") {
-                conn.mutedApps.insert(item.packageName)
-                conn.notifications.removeAll { $0.packageName == item.packageName }
+                mute(item.packageName)
             }
             Button("Dismiss", role: .destructive) { conn.dismissNotification(notificationId: item.id) }
         }
     }
 
+    private func mute(_ packageName: String) {
+        conn.mutedApps.insert(packageName)
+        let removedIds = conn.notifications
+            .filter { $0.packageName == packageName }
+            .map(\.id)
+        conn.notifications.removeAll { $0.packageName == packageName }
+        NotificationCenterBridge.shared.removeDelivered(ids: removedIds)
+    }
+
     private func reply(to id: String) {
+        guard conn.isConnected else { return }
         let text = (replyDrafts[id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         conn.sendNotificationReply(notificationId: id, replyText: text)
@@ -136,6 +228,53 @@ struct NotificationsWorkspaceView: View {
     private func copy(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+private enum NotificationIconCache {
+    private static let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 80
+        return c
+    }()
+
+    static func image(for packageName: String, base64: String?) -> NSImage? {
+        guard let base64, !base64.isEmpty else { return nil }
+        let key = "\(packageName):\(base64.hashValue)" as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
+              let image = NSImage(data: data) else {
+            return nil
+        }
+        cache.setObject(image, forKey: key)
+        return image
+    }
+}
+
+private enum NotificationURLDetector {
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    static func urls(in text: String) -> [URL] {
+        guard !text.isEmpty, let detector else { return [] }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var seen = Set<String>()
+        var result: [URL] = []
+        for match in detector.matches(in: text, options: [], range: range) {
+            guard let url = match.url,
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  let host = url.host,
+                  !host.isEmpty else {
+                continue
+            }
+            if seen.insert(url.absoluteString).inserted {
+                result.append(url)
+                if result.count >= 3 { break }
+            }
+        }
+        return result
     }
 }
 

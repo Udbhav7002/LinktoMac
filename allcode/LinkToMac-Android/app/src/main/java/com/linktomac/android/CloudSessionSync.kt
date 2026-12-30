@@ -219,19 +219,23 @@ class CloudSessionSync private constructor(private val context: Context) {
                     lastVideoPort = videoPort
                     lastVideoToken = token
                     scope.launch {
-                        LinkConnectionService.instance?.connectToMac(controlHost, controlPort, token, "remote")
+                        if (controlHost.isNotBlank()) {
+                            LinkConnectionService.instance?.connectToMac(controlHost, controlPort, token, "remote")
+                        } else {
+                            Log.w(TAG, "Remote session missing controlHost — skipping control connection")
+                        }
                         startRemoteVideo()
                     }
                 } else {
                     Log.i(TAG, "Remote session inactive")
                     if (!active) lastDisconnectTime = now
                     pendingRemoteVideo = false
-                    // Never yank a LOCAL pairing session because of a stale
-                    // cloud snapshot — cloud state only governs relay sessions.
+                    // Never yank a LOCAL pairing session or stop its stream because
+                    // of a stale cloud snapshot — cloud state only governs relay sessions.
                     if (LinkConnectionService.activeTransport == "Remote Relay") {
                         LinkConnectionService.instance?.disconnect()
+                        ScreenCameraStreamer.stopAllStreams()
                     }
-                    ScreenCameraStreamer.stopAllStreams()
                 }
             }
     }

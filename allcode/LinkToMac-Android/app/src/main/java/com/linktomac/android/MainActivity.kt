@@ -42,6 +42,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
@@ -62,6 +64,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,6 +77,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
@@ -81,8 +85,13 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : ComponentActivity() {
 
@@ -90,7 +99,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        LanguageManager.applySavedLanguage(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !SettingsIntents.hasPostNotificationsPermission(this)) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1002)
+        }
         startForegroundService(Intent(this, LinkConnectionService::class.java))
+        cleanupStaleShareCache()
         handleIncomingShareIntent(intent)
         enableEdgeToEdge()
         setContent {
@@ -114,7 +128,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun maybeRequestScreenCapture() {
-        if (!CloudSessionSync.get(this).shouldRequestScreenCapture()) return
+        val cloudPending = CloudSessionSync.get(this).shouldRequestScreenCapture()
+        val localPending = ScreenCameraStreamer.pendingLocalProjectionRequest
+        if (!cloudPending && !localPending) return
+        if (localPending) ScreenCameraStreamer.pendingLocalProjectionRequest = false
         try {
             requestScreenCapture?.invoke()
         } catch (e: Exception) {
@@ -141,6 +158,7 @@ class MainActivity : ComponentActivity() {
         var batteryCharging by remember { mutableStateOf(false) }
         var tokenInput by remember { mutableStateOf(prefs.getString("lastToken", "") ?: "") }
         var permissions by remember { mutableStateOf(SettingsIntents.permissionStates(context)) }
+        var allFilesGranted by remember { mutableStateOf(FilePhotosBridge.hasAllFilesAccess()) }
         var accountEmail by remember { mutableStateOf(CloudSessionSync.get(applicationContext).currentUserEmail()) }
         var googleStatus by remember { mutableStateOf("") }
         var showConnect by remember { mutableStateOf(false) }
@@ -148,6 +166,9 @@ class MainActivity : ComponentActivity() {
         var showHelp by remember { mutableStateOf(false) }
         var journeyAutoFired by remember { mutableStateOf(false) }
         var pollCount by remember { mutableIntStateOf(0) }
+        var clipboardItems by remember { mutableStateOf<List<AndroidClipboardItem>>(emptyList()) }
+        var actionFeedback by remember { mutableStateOf("") }
+        val coroutineScope = rememberCoroutineScope()
 
         fun connect(host: String, port: Int, token: String = tokenInput, name: String = "", mode: String = "") {
             tokenInput = token
@@ -168,13 +189,18 @@ class MainActivity : ComponentActivity() {
                         as android.media.projection.MediaProjectionManager
                     ScreenCameraStreamer.activeMediaProjection =
                         manager.getMediaProjection(result.resultCode, result.data!!)
-                    CloudSessionSync.get(applicationContext).startRemoteVideo()
+                    if (CloudSessionSync.get(applicationContext).pendingRemoteVideo) {
+                        CloudSessionSync.get(applicationContext).startRemoteVideo()
+                    } else {
+                        ScreenCameraStreamer.handleStreamControl(applicationContext, "MIRROR")
+                    }
                 } catch (e: Exception) {
                     Log.w("MainActivity", "Screen capture setup failed: ${e.message}")
-                    LinkConnectionService.statusMessage = "Screen capture setup failed — relay video is off"
+                    LinkConnectionService.statusMessage = "Screen capture setup failed"
                 }
             } else {
                 CloudSessionSync.get(applicationContext).pendingRemoteVideo = false
+                ScreenCameraStreamer.pendingLocalProjectionRequest = false
             }
         }
 
@@ -218,6 +244,23 @@ class MainActivity : ComponentActivity() {
             permissions = SettingsIntents.permissionStates(context)
         }
 
+        val filePickerLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenMultipleDocuments()
+        ) { uris ->
+            if (uris.isEmpty()) return@rememberLauncherForActivityResult
+            val targetName = macName.ifBlank { "your Mac" }
+            actionFeedback = if (uris.size == 1) {
+                "Sending file to $targetName…"
+            } else {
+                "Sending ${uris.size} files to $targetName…"
+            }
+            uris.forEach { uri ->
+                LinkConnectionService.runWhenAuthenticated {
+                    FilePhotosBridge.streamUriToMac(applicationContext, uri)
+                }
+            }
+        }
+
         val googleLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
@@ -253,17 +296,26 @@ class MainActivity : ComponentActivity() {
                 discoveredName = LinkConnectionService.discoveredMacName
                 if (pollCount % 5 == 0 || showSetup) {
                     permissions = SettingsIntents.permissionStates(context)
+                    allFilesGranted = FilePhotosBridge.hasAllFilesAccess()
                     val manager = getSystemService(BATTERY_SERVICE) as BatteryManager
                     val capacity = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                     batteryPct = if (capacity in 1..100) capacity else -1
                     batteryCharging = manager.isCharging
                     accountEmail = CloudSessionSync.get(applicationContext).currentUserEmail()
                 }
+                if (connected && pollCount % 2 == 0) {
+                    clipboardItems = withContext(Dispatchers.IO) {
+                        ClipboardHistoryStore.getItems(applicationContext)
+                    }
+                }
                 if (connected && !journeyAutoFired && !prefs.getBoolean("setup_wizard_done", false)) {
                     journeyAutoFired = true
                     showSetup = true
                 }
-                if (CloudSessionSync.get(applicationContext).shouldRequestScreenCapture()) {
+                if (CloudSessionSync.get(applicationContext).shouldRequestScreenCapture() ||
+                    ScreenCameraStreamer.pendingLocalProjectionRequest
+                ) {
+                    ScreenCameraStreamer.pendingLocalProjectionRequest = false
                     requestScreenCapture?.invoke()
                 }
                 pollCount++
@@ -326,6 +378,8 @@ class MainActivity : ComponentActivity() {
                         discoveredHost = discoveredHost,
                         discoveredName = discoveredName,
                         pendingCount = pendingCount,
+                        clipboardItems = clipboardItems,
+                        actionFeedback = actionFeedback,
                         onConnect = { showConnect = true },
                         onConnectDiscovered = {
                             connect(discoveredHost, discoveredPort, name = discoveredName)
@@ -334,6 +388,39 @@ class MainActivity : ComponentActivity() {
                             startService(Intent(this@MainActivity, LinkConnectionService::class.java).apply {
                                 action = "DISCONNECT"
                             })
+                        },
+                        onDismissWarning = {
+                            val healthy = StatusCatalog.connectedFor(transport)
+                            LinkConnectionService.statusMessage = healthy
+                            statusText = healthy
+                        },
+                        onSendFile = { filePickerLauncher.launch(arrayOf("*/*")) },
+                        onPushClipboard = {
+                            ClipboardManagerBridge.sendCurrentClipboardToMac(applicationContext)
+                            actionFeedback = "Clipboard pushed to ${macName.ifBlank { "your Mac" }}"
+                            coroutineScope.launch {
+                                delay(300)
+                                clipboardItems = withContext(Dispatchers.IO) {
+                                    ClipboardHistoryStore.getItems(applicationContext)
+                                }
+                            }
+                        },
+                        onSaveClipboardImage = { item ->
+                            coroutineScope.launch {
+                                val saved = withContext(Dispatchers.IO) {
+                                    val bytes = ClipboardHistoryStore.readImageBytes(item) ?: return@withContext false
+                                    ClipboardHistoryStore.saveImageToGallery(
+                                        applicationContext,
+                                        bytes,
+                                        item.content
+                                    ) != null
+                                }
+                                actionFeedback = if (saved) {
+                                    "Saved image to Pictures/LinkToMac"
+                                } else {
+                                    "Couldn't save image"
+                                }
+                            }
                         },
                         onSetup = { showSetup = true },
                         onHelp = { showHelp = true },
@@ -413,10 +500,12 @@ class MainActivity : ComponentActivity() {
         if (showSetup) {
             SetupSheet(
                 permissions = permissions,
+                allFilesGranted = allFilesGranted,
                 onDismiss = {
                     showSetup = false
                     prefs.edit().putBoolean("setup_wizard_done", true).apply()
                     permissions = SettingsIntents.permissionStates(context)
+                    allFilesGranted = FilePhotosBridge.hasAllFilesAccess()
                 },
                 onPermission = { key ->
                     val runtimePermissions = runtimePermissionsFor(key)
@@ -427,6 +516,9 @@ class MainActivity : ComponentActivity() {
                         // denied runtime rows use the native permission prompt.
                         SettingsIntents.launchBest(context, key)
                     }
+                },
+                onAllFilesAccess = {
+                    FilePhotosBridge.openAllFilesAccessSettings(context)
                 },
                 onAppInfo = {
                     try {
@@ -467,9 +559,15 @@ class MainActivity : ComponentActivity() {
         discoveredHost: String,
         discoveredName: String,
         pendingCount: Int,
+        clipboardItems: List<AndroidClipboardItem>,
+        actionFeedback: String,
         onConnect: () -> Unit,
         onConnectDiscovered: () -> Unit,
         onDisconnect: () -> Unit,
+        onDismissWarning: () -> Unit,
+        onSendFile: () -> Unit,
+        onPushClipboard: () -> Unit,
+        onSaveClipboardImage: (AndroidClipboardItem) -> Unit,
         onSetup: () -> Unit,
         onHelp: () -> Unit,
     ) {
@@ -484,8 +582,18 @@ class MainActivity : ComponentActivity() {
                 batteryCharging = batteryCharging,
                 onConnect = onConnect,
                 onDisconnect = onDisconnect,
+                onDismissWarning = onDismissWarning,
                 onHelp = onHelp,
             )
+            if (connected) {
+                QuickActionsCard(
+                    clipboardItems = clipboardItems,
+                    feedback = actionFeedback,
+                    onSendFile = onSendFile,
+                    onPushClipboard = onPushClipboard,
+                    onSaveClipboardImage = onSaveClipboardImage,
+                )
+            }
             if (!connected && discoveredHost.isNotBlank()) {
                 OutlinedCard(Modifier.fillMaxWidth()) {
                     ListItem(
@@ -540,6 +648,7 @@ class MainActivity : ComponentActivity() {
         batteryCharging: Boolean,
         onConnect: () -> Unit,
         onDisconnect: () -> Unit,
+        onDismissWarning: () -> Unit,
         onHelp: () -> Unit,
     ) {
         ElevatedCard(
@@ -590,6 +699,34 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+                if (connected && isTransientWarningStatus(statusText)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                statusText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                            )
+                            TextButton(
+                                onClick = onDismissWarning,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            ) {
+                                Text("Dismiss", color = MaterialTheme.colorScheme.onErrorContainer)
+                            }
+                        }
+                    }
+                }
                 if (busy && !connected) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
@@ -611,6 +748,96 @@ class MainActivity : ComponentActivity() {
                     if (!busy && statusText != StatusCatalog.S.DISCONNECTED) {
                         TextButton(onClick = onHelp, modifier = Modifier.fillMaxWidth()) {
                             Text("Troubleshoot connection")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun QuickActionsCard(
+        clipboardItems: List<AndroidClipboardItem>,
+        feedback: String,
+        onSendFile: () -> Unit,
+        onPushClipboard: () -> Unit,
+        onSaveClipboardImage: (AndroidClipboardItem) -> Unit,
+    ) {
+        Card(Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Files and clipboard", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onSendFile,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_folder),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Send file")
+                    }
+                    OutlinedButton(
+                        onClick = onPushClipboard,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Push clipboard")
+                    }
+                }
+                if (feedback.isNotBlank()) {
+                    Text(
+                        feedback,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+                if (clipboardItems.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(
+                        "Recent clipboard",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val recent = clipboardItems.take(5)
+                    recent.forEachIndexed { index, item ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "${item.source} · ${item.kind.replaceFirstChar { it.uppercase() }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    item.content.ifBlank { if (item.kind == "image") "Image" else "" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (item.kind == "image" && !item.imagePath.isNullOrEmpty()) {
+                                TextButton(
+                                    onClick = { onSaveClipboardImage(item) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                ) {
+                                    Text("Save image")
+                                }
+                            }
+                        }
+                        if (index < recent.lastIndex) {
+                            HorizontalDivider()
                         }
                     }
                 }
@@ -663,7 +890,51 @@ class MainActivity : ComponentActivity() {
     ) {
         var address by remember { mutableStateOf("") }
         var addressError by remember { mutableStateOf(false) }
+        val context = LocalContext.current
+        var selectedLanguage by remember { mutableStateOf(LanguageManager.getSelectedCode(context)) }
+        var languageMenuExpanded by remember { mutableStateOf(false) }
         ScreenColumn {
+            SectionTitle(androidx.compose.ui.res.stringResource(R.string.settings_language_title))
+            Card(Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        androidx.compose.ui.res.stringResource(R.string.settings_language_subtitle),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Box {
+                        val currentLabel = LanguageManager.SUPPORTED
+                            .firstOrNull { it.code == selectedLanguage }?.nativeName ?: "System default"
+                        OutlinedButton(
+                            onClick = { languageMenuExpanded = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(currentLabel)
+                        }
+                        DropdownMenu(
+                            expanded = languageMenuExpanded,
+                            onDismissRequest = { languageMenuExpanded = false },
+                        ) {
+                            LanguageManager.SUPPORTED.forEach { lang ->
+                                DropdownMenuItem(
+                                    text = { Text(lang.nativeName) },
+                                    onClick = {
+                                        languageMenuExpanded = false
+                                        selectedLanguage = lang.code
+                                        LanguageManager.setLanguage(context, lang.code)
+                                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                                            (context as? android.app.Activity)?.recreate()
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             SectionTitle("Connection")
             Card(Modifier.fillMaxWidth()) {
                 Column(
@@ -706,6 +977,21 @@ class MainActivity : ComponentActivity() {
                         supportingContent = { Text("Review access for notifications, control, and files") },
                         modifier = Modifier.clickable(onClick = onSetup),
                     )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        val allFilesGranted = FilePhotosBridge.hasAllFilesAccess()
+                        ListItem(
+                            headlineContent = { Text("All files access") },
+                            supportingContent = {
+                                Text(
+                                    if (allFilesGranted) "Enabled for full folder and Quick Share browsing"
+                                    else "Required for Quick Share, PDFs, ZIPs, and other apps' files"
+                                )
+                            },
+                            modifier = Modifier.clickable {
+                                FilePhotosBridge.openAllFilesAccessSettings(context)
+                            },
+                        )
+                    }
                 }
             }
             SectionTitle("Remote access")
@@ -762,11 +1048,8 @@ class MainActivity : ComponentActivity() {
     ) {
         var usbBridgeReady by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
-            while (true) {
-                usbBridgeReady = withContext(Dispatchers.IO) {
-                    probeHost("127.0.0.1", 54921, 700) != null
-                }
-                delay(2_000)
+            usbBridgeReady = withContext(Dispatchers.IO) {
+                probeHost("127.0.0.1", 54921, 700) != null
             }
         }
         ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -813,8 +1096,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun SetupSheet(
         permissions: Map<PermissionKey, Boolean>,
+        allFilesGranted: Boolean,
         onDismiss: () -> Unit,
         onPermission: (PermissionKey) -> Unit,
+        onAllFilesAccess: () -> Unit,
         onAppInfo: () -> Unit,
     ) {
         val pending = SettingsIntents.pendingSteps(permissions)
@@ -858,6 +1143,44 @@ class MainActivity : ComponentActivity() {
                         onClick = { onPermission(key) },
                     )
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        ListItem(
+                            headlineContent = {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("All files access", fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Optional",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            supportingContent = {
+                                Text("Browse Quick Share downloads, PDFs, ZIPs, and other apps' files from your Mac.")
+                            },
+                            leadingContent = {
+                                Icon(painterResource(R.drawable.ic_folder), contentDescription = null)
+                            },
+                            trailingContent = {
+                                TextButton(onClick = onAllFilesAccess) {
+                                    if (allFilesGranted) {
+                                        Icon(
+                                            painterResource(R.drawable.ic_check),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Manage", color = MaterialTheme.colorScheme.tertiary)
+                                    } else {
+                                        Text("Set up")
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
                 Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
                     Text(if (pending.isEmpty()) "Done" else "Finish later")
                 }
@@ -870,12 +1193,12 @@ class MainActivity : ComponentActivity() {
         OutlinedCard(Modifier.fillMaxWidth()) {
             ListItem(
                 headlineContent = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(permissionTitle(key), fontWeight = FontWeight.Medium)
                         if (key in SettingsIntents.OPTIONAL_KEYS) {
                             Text(
-                                "  · Optional",
-                                style = MaterialTheme.typography.bodySmall,
+                                "Optional",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -892,7 +1215,9 @@ class MainActivity : ComponentActivity() {
                                 painterResource(R.drawable.ic_check),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(18.dp),
                             )
+                            Spacer(Modifier.width(4.dp))
                             Text("Manage", color = MaterialTheme.colorScheme.tertiary)
                         } else {
                             Text("Set up")
@@ -913,7 +1238,7 @@ class MainActivity : ComponentActivity() {
         onConnectUsb: () -> Unit,
         onDeveloperOptions: () -> Unit,
     ) {
-        val checks by produceState<List<ConnectionCheck>?>(null, targetHost) {
+        val checks by produceState<List<ConnectionCheck>?>(null, Unit) {
             value = withContext(Dispatchers.IO) { runConnectionChecks(targetHost) }
         }
         ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -1117,15 +1442,24 @@ class MainActivity : ComponentActivity() {
         PermissionKey.COMMS_SMS_PHONE -> arrayOf(
             Manifest.permission.SEND_SMS,
             Manifest.permission.READ_SMS,
+            Manifest.permission.RECEIVE_SMS,
             Manifest.permission.READ_CONTACTS,
+            Manifest.permission.READ_CALL_LOG,
             Manifest.permission.READ_PHONE_STATE,
             Manifest.permission.ANSWER_PHONE_CALLS,
             Manifest.permission.CALL_PHONE,
         )
-        PermissionKey.FILES -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
-        } else {
-            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        PermissionKey.FILES -> when {
+            Build.VERSION.SDK_INT >= 34 -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+            )
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
         else -> emptyArray()
     }
@@ -1161,12 +1495,19 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_SEND -> {
                 val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
                 if (!sharedText.isNullOrBlank()) {
-                    ClipboardManagerBridge.sendClipboardToMac(sharedText)
                     val trimmed = sharedText.trim()
-                    if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
-                        LinkConnectionService.instance?.sendRawFrame(
-                            WireProtocol.packJson("URL_HANDOFF", mapOf("url" to trimmed))
-                        )
+                    if (ClipboardHistoryStore.isValidWebUrl(trimmed)) {
+                        ClipboardHistoryStore.record(this, trimmed, isUrl = true, source = "Android", kind = "url")
+                        LinkConnectionService.runWhenAuthenticated { service ->
+                            service.sendRawFrame(
+                                WireProtocol.packJson("URL_HANDOFF", mapOf("url" to trimmed))
+                            )
+                        }
+                    } else {
+                        ClipboardHistoryStore.record(this, sharedText, isUrl = false, source = "Android", kind = "text")
+                        LinkConnectionService.runWhenAuthenticated { _ ->
+                            ClipboardManagerBridge.sendClipboardToMac(sharedText)
+                        }
                     }
                 }
                 val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1189,25 +1530,113 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun shareUriToMac(uri: android.net.Uri) {
+    private fun isTransientWarningStatus(statusText: String): Boolean {
+        if (statusText.isBlank()) return false
+        return when (statusText) {
+            StatusCatalog.S.DISCONNECTED,
+            StatusCatalog.S.CONNECTING,
+            StatusCatalog.S.RECONNECTING,
+            StatusCatalog.S.CONNECTION_LOST,
+            StatusCatalog.S.WAITING_APPROVAL,
+            StatusCatalog.S.WAITING_MAC,
+            StatusCatalog.S.CONNECTED_USB,
+            StatusCatalog.S.CONNECTED_WIFI,
+            StatusCatalog.S.CONNECTED_INTERNET,
+            StatusCatalog.S.CONNECTED_GENERIC,
+            StatusCatalog.S.PAIRED,
+            StatusCatalog.S.CABLE_DETECTED,
+            -> false
+            else -> true
+        }
+    }
+
+    private fun cleanupStaleShareCache() {
         Thread {
             try {
-                var fileName = "shared_${System.currentTimeMillis()}"
-                contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                    val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                    if (nameIndex != -1 && cursor.moveToFirst()) {
-                        cursor.getString(nameIndex)?.let { fileName = it }
+                val cutoffMs = System.currentTimeMillis() - 10 * 60 * 1000L
+                cacheDir.listFiles { file ->
+                    file.isFile && file.name.startsWith("share_") && file.lastModified() < cutoffMs
+                }?.forEach { file ->
+                    runCatching { file.delete() }
+                }
+            } catch (_: Exception) {}
+        }.start()
+    }
+
+    private fun shareUriToMac(uri: android.net.Uri) {
+        val appCtx = applicationContext
+        Thread {
+            try {
+                var rawName = ""
+                try {
+                    contentResolver.query(
+                        uri,
+                        arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        val nameIndex = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (nameIndex != -1 && cursor.moveToFirst() && !cursor.isNull(nameIndex)) {
+                            rawName = cursor.getString(nameIndex).orEmpty()
+                        }
+                    }
+                } catch (_: Exception) {}
+                val fileName = FilePhotosBridge.sanitizeFileName(
+                    rawName.ifBlank { uri.lastPathSegment.orEmpty() },
+                    "shared_${System.currentTimeMillis()}"
+                )
+
+                val claimed = AtomicBoolean(false)
+                val startedDirect = CountDownLatch(1)
+                LinkConnectionService.runWhenAuthenticated {
+                    if (claimed.compareAndSet(false, true)) {
+                        startedDirect.countDown()
+                        FilePhotosBridge.streamUriToMac(appCtx, uri, fileName, "true")
                     }
                 }
-                fileName = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
-                    .ifBlank { "shared_${System.currentTimeMillis()}" }
-                val tempFile = java.io.File(cacheDir, "share_${System.currentTimeMillis()}_$fileName")
-                contentResolver.openInputStream(uri)?.use { input ->
-                    java.io.FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+
+                // Wait briefly for authentication so live shares stream directly
+                // without duplicating large files into cacheDir. If still offline
+                // after 3s, spool into a temp file (temporary ACTION_SEND read
+                // grants may expire once the activity exits) and always delete it.
+                if (startedDirect.await(3, TimeUnit.SECONDS)) return@Thread
+                if (!claimed.compareAndSet(false, true)) return@Thread
+
+                val input = try {
+                    contentResolver.openInputStream(uri)
+                } catch (e: Exception) {
+                    Log.w("MainActivity", "Failed opening shared URI for fallback copy: ${e.message}")
+                    null
                 }
-                FilePhotosBridge.streamFileToMac(tempFile.absolutePath, fileName, "true")
+                if (input == null) {
+                    LinkConnectionService.statusMessage = StatusCatalog.S.CONTENT_READ_FAILED
+                    return@Thread
+                }
+
+                val uniquePrefix = "share_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}_"
+                val tempFile = java.io.File(cacheDir, "$uniquePrefix$fileName")
+                try {
+                    input.use { src ->
+                        java.io.FileOutputStream(tempFile).use { dst -> src.copyTo(dst) }
+                    }
+                } catch (e: Exception) {
+                    runCatching { tempFile.delete() }
+                    Log.w("MainActivity", "Failed spooling shared URI to cache: ${e.message}")
+                    LinkConnectionService.statusMessage = StatusCatalog.S.CONTENT_READ_FAILED
+                    return@Thread
+                }
+
+                LinkConnectionService.runWhenAuthenticated {
+                    try {
+                        FilePhotosBridge.streamFileToMac(tempFile.absolutePath, fileName, "true")
+                    } finally {
+                        runCatching { tempFile.delete() }
+                    }
+                }
             } catch (e: Exception) {
                 Log.w("MainActivity", "Failed to share URI to Mac: ${e.message}")
+                LinkConnectionService.statusMessage = StatusCatalog.S.CONTENT_READ_FAILED
             }
         }.start()
     }

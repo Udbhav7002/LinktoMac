@@ -32,6 +32,13 @@ elif [ -f "$REPO_ROOT/assets/AppIcon.icns" ]; then
     cp "$REPO_ROOT/assets/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 fi
 
+# 2b. Bundle Localization (.lproj) resources
+if [ -d "Resources" ]; then
+    for lproj in Resources/*.lproj; do
+        [ -d "$lproj" ] && cp -R "$lproj" "$RESOURCES_DIR/"
+    done
+fi
+
 # 3. Bundle ADB binary for self-contained execution
 if [ -f "$REPO_ROOT/bundled/platform-tools/adb" ]; then
     cp "$REPO_ROOT/bundled/platform-tools/adb" "$MACOS_DIR/adb"

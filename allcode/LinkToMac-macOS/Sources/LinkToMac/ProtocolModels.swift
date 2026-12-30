@@ -6,6 +6,7 @@ enum WireFrameType: UInt8 {
     case fileChunk   = 0x02
     case videoFrame  = 0x03
     case audioFrame  = 0x04
+    case videoH264   = 0x05
 }
 
 // MARK: - Top-Level JSON Envelope
@@ -18,6 +19,7 @@ struct LinkEnvelope: Codable {
     var contacts: [AndroidContactItem]? = nil
     var files: [RemoteFileItem]? = nil
     var photos: [RemotePhotoItem]? = nil
+    var apps: [AndroidAppItem]? = nil
 }
 
 // MARK: - Feature Models
@@ -31,6 +33,7 @@ struct AndroidNotificationItem: Identifiable, Codable, Hashable {
     var canReply: Bool
     var otpCode: String?
     var replySentText: String?
+    var appIconBase64: String? = nil
 }
 
 struct SmsMessageItem: Identifiable, Codable, Hashable {
@@ -44,6 +47,8 @@ struct SmsMessageItem: Identifiable, Codable, Hashable {
     /// synced from the phone (their delivery is already a fact). Optional so
     /// older sync payloads decode unchanged (T11).
     var deliveryState: String? = nil
+    var isMms: Bool? = nil
+    var imageBase64: String? = nil
 }
 
 struct SmsThreadItem: Identifiable, Codable, Hashable {
@@ -80,12 +85,59 @@ struct RemotePhotoItem: Identifiable, Codable, Hashable {
     var thumbnailBase64: String?
 }
 
-struct ClipboardHistoryItem: Identifiable, Hashable {
-    let id = UUID()
-    let content: String
-    let isUrl: Bool
-    let source: String // "Android" or "This Mac"
-    let timestamp: Date
+struct ClipboardHistoryItem: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var content: String
+    var isUrl: Bool
+    var source: String // "Android" or "This Mac"
+    var timestamp: Date
+    var kind: String = "text" // "text" | "url" | "image" | "file"
+    var imageBase64: String? = nil
+    var filePath: String? = nil
+    var sourceAppName: String? = nil
+    var sourceAppIconBase64: String? = nil
+    var isFavorite: Bool = false
+
+    init(
+        id: UUID = UUID(),
+        content: String,
+        isUrl: Bool,
+        source: String,
+        timestamp: Date,
+        kind: String = "text",
+        imageBase64: String? = nil,
+        filePath: String? = nil,
+        sourceAppName: String? = nil,
+        sourceAppIconBase64: String? = nil,
+        isFavorite: Bool = false
+    ) {
+        self.id = id
+        self.content = content
+        self.isUrl = isUrl
+        self.source = source
+        self.timestamp = timestamp
+        self.kind = kind
+        self.imageBase64 = imageBase64
+        self.filePath = filePath
+        self.sourceAppName = sourceAppName
+        self.sourceAppIconBase64 = sourceAppIconBase64
+        self.isFavorite = isFavorite
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        content = try c.decode(String.self, forKey: .content)
+        isUrl = try c.decodeIfPresent(Bool.self, forKey: .isUrl) ?? false
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? "This Mac"
+        timestamp = try c.decodeIfPresent(Date.self, forKey: .timestamp) ?? Date()
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? (isUrl ? "url" : "text")
+        imageBase64 = try c.decodeIfPresent(String.self, forKey: .imageBase64)
+        filePath = try c.decodeIfPresent(String.self, forKey: .filePath)
+        sourceAppName = try c.decodeIfPresent(String.self, forKey: .sourceAppName)
+        sourceAppIconBase64 = try c.decodeIfPresent(String.self, forKey: .sourceAppIconBase64)
+        isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+    }
 }
 
 struct ActiveTransferItem: Identifiable {

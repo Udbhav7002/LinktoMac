@@ -13,6 +13,6 @@ object SessionAuthentication {
         else -> HelloDecision.WAIT
     }
 
-    fun canAcceptPairApproval(sessionToken: String, approvedToken: String): Boolean =
-        sessionToken.isEmpty() && approvedToken.isNotEmpty()
+    fun canAcceptPairApproval(sessionToken: String, approvedToken: String, isUsb: Boolean = false): Boolean =
+        approvedToken.isNotEmpty() && (sessionToken.isEmpty() || isUsb)
 }

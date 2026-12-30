@@ -1,0 +1,66 @@
+/* Sidebar Navigation */
+"nav.dashboard" = "Panoramica";
+"nav.messages" = "Messaggi";
+"nav.contacts" = "Contatti";
+"nav.notifications" = "Notifiche";
+"nav.files" = "File";
+"nav.photos" = "Foto";
+"nav.clipboard" = "Appunti";
+"nav.mirrorCamera" = "Mirroring e fotocamera";
+"nav.pairDevice" = "Abbina dispositivo";
+
+/* Onboarding */
+"onboarding.title" = "Il tuo Android, sul tuo Mac";
+"onboarding.subtitle" = "Connettiti una sola volta per riunire notifiche, messaggi, file, appunti e controllo dello schermo in uno spazio privato.";
+"onboarding.getStarted" = "Inizia";
+"onboarding.language" = "Lingua";
+"onboarding.privacy" = "Le connessioni restano nella tua rete locale. Nessun account cloud né tracciamento.";
+"onboarding.step1.title" = "Abbinamento semplice";
+"onboarding.step1.body" = "Scansiona un codice QR, usa il Wi-Fi nelle vicinanze o collega un cavo USB.";
+"onboarding.step2.title" = "Hai sempre il controllo";
+"onboarding.step2.body" = "Le connessioni locali non richiedono alcun account. Approva ogni nuovo dispositivo sul Mac.";
+"onboarding.step3.title" = "Tutto lavora insieme";
+"onboarding.step3.body" = "Trasferisci contenuti e controlla il telefono senza cambiare strumento.";
+
+/* Settings */
+"settings.tab.general" = "Generali";
+"settings.tab.clipboard" = "Appunti";
+"settings.tab.notifications" = "Notifiche";
+"settings.tab.remote" = "Remoto";
+"settings.language" = "Lingua";
+"settings.language.note" = "Le modifiche vengono applicate subito nelle viste supportate.";
+"settings.restartNote" = "Alcuni menu e finestre di sistema si aggiornano dopo il riavvio di LinkToMac.";
+
+/* Status */
+"status.connected" = "Connesso";
+"status.waiting" = "In attesa del dispositivo";
+"status.disconnected" = "Disconnesso";
+"status.reconnecting" = "Riconnessione in corso";
+
+/* Common Actions */
+"action.connect" = "Connetti";
+"action.disconnect" = "Disconnetti";
+"action.pair" = "Abbina";
+"action.decline" = "Rifiuta";
+"action.acceptPair" = "Accetta e abbina";
+"action.cancel" = "Annulla";
+"action.done" = "Fine";
+"action.refresh" = "Aggiorna";
+"action.clear" = "Cancella";
+"action.copy" = "Copia";
+"action.send" = "Invia";
+"action.stop" = "Interrompi";
+"action.open" = "Apri";
+"action.retry" = "Riprova";
+"action.save" = "Salva";
+"action.close" = "Chiudi";
+"action.quit" = "Esci";
+"action.settings" = "Impostazioni";
+"action.ringPhone" = "Fai squillare il telefono Android";
+"action.stopRinging" = "Interrompi squillo";
+
+/* Pairing & Menu */
+"pairing.request.title" = "Richiesta di abbinamento";
+"pairing.request.body" = "Accetta solo se hai avviato tu questa connessione. Un dispositivo abbinato può accedere alle funzioni abilitate, tra cui notifiche, file e controllo remoto.";
+"menu.openApp" = "Apri LinkToMac";
+"menu.pairDevice" = "Abbina un dispositivo…";

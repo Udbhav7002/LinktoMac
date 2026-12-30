@@ -1,0 +1,66 @@
+/* Sidebar Navigation */
+"nav.dashboard" = "Overzicht";
+"nav.messages" = "Berichten";
+"nav.contacts" = "Contacten";
+"nav.notifications" = "Meldingen";
+"nav.files" = "Bestanden";
+"nav.photos" = "Foto’s";
+"nav.clipboard" = "Klembord";
+"nav.mirrorCamera" = "Spiegelen en camera";
+"nav.pairDevice" = "Apparaat koppelen";
+
+/* Onboarding */
+"onboarding.title" = "Je Android, op je Mac";
+"onboarding.subtitle" = "Verbind eenmalig om meldingen, berichten, bestanden, klembord en schermbediening samen te brengen in één privéwerkruimte.";
+"onboarding.getStarted" = "Aan de slag";
+"onboarding.language" = "Taal";
+"onboarding.privacy" = "Verbindingen blijven binnen je lokale netwerk. Geen cloudaccount of tracking.";
+"onboarding.step1.title" = "Eenvoudig koppelen";
+"onboarding.step1.body" = "Scan een QR-code, gebruik wifi in de buurt of sluit een usb-kabel aan.";
+"onboarding.step2.title" = "Jij houdt de controle";
+"onboarding.step2.body" = "Voor lokale verbindingen is geen account nodig. Keur elk nieuw apparaat goed op je Mac.";
+"onboarding.step3.title" = "Alles werkt samen";
+"onboarding.step3.body" = "Verplaats inhoud en bedien je telefoon zonder tussen apps te schakelen.";
+
+/* Settings */
+"settings.tab.general" = "Algemeen";
+"settings.tab.clipboard" = "Klembord";
+"settings.tab.notifications" = "Meldingen";
+"settings.tab.remote" = "Op afstand";
+"settings.language" = "Taal";
+"settings.language.note" = "Wijzigingen worden direct toegepast in ondersteunde weergaven.";
+"settings.restartNote" = "Sommige systeemmenu’s en dialoogvensters worden bijgewerkt nadat LinkToMac opnieuw is gestart.";
+
+/* Status */
+"status.connected" = "Verbonden";
+"status.waiting" = "Wachten op apparaat";
+"status.disconnected" = "Verbinding verbroken";
+"status.reconnecting" = "Opnieuw verbinden";
+
+/* Common Actions */
+"action.connect" = "Verbinden";
+"action.disconnect" = "Verbreek verbinding";
+"action.pair" = "Koppelen";
+"action.decline" = "Weigeren";
+"action.acceptPair" = "Accepteren en koppelen";
+"action.cancel" = "Annuleer";
+"action.done" = "Gereed";
+"action.refresh" = "Vernieuwen";
+"action.clear" = "Wis";
+"action.copy" = "Kopieer";
+"action.send" = "Verstuur";
+"action.stop" = "Stop";
+"action.open" = "Open";
+"action.retry" = "Opnieuw";
+"action.save" = "Bewaar";
+"action.close" = "Sluit";
+"action.quit" = "Stop";
+"action.settings" = "Instellingen";
+"action.ringPhone" = "Laat mijn Android-telefoon overgaan";
+"action.stopRinging" = "Stop met overgaan";
+
+/* Pairing & Menu */
+"pairing.request.title" = "Koppelingsverzoek";
+"pairing.request.body" = "Accepteer alleen als je deze verbinding zelf hebt gestart. Een gekoppeld apparaat heeft toegang tot de functies die je inschakelt, zoals meldingen, bestanden en bediening op afstand.";
+"menu.openApp" = "Open LinkToMac";
+"menu.pairDevice" = "Apparaat koppelen…";

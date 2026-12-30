@@ -15,6 +15,7 @@ final class DashboardNavigation: ObservableObject {
         self.section = section
         NSApp.activate(ignoringOtherApps: true)
         for window in NSApp.windows where window.canBecomeMain {
+            if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
     }

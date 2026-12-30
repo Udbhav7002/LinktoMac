@@ -1,0 +1,66 @@
+/* Sidebar Navigation */
+"nav.dashboard" = "대시보드";
+"nav.messages" = "메시지";
+"nav.contacts" = "연락처";
+"nav.notifications" = "알림";
+"nav.files" = "파일";
+"nav.photos" = "사진";
+"nav.clipboard" = "클립보드";
+"nav.mirrorCamera" = "미러링 및 카메라";
+"nav.pairDevice" = "기기 페어링";
+
+/* Onboarding */
+"onboarding.title" = "Mac에서 만나는 Android";
+"onboarding.subtitle" = "한 번만 연결하면 알림, 메시지, 파일, 클립보드, 화면 제어를 하나의 프라이빗 작업 공간에서 이용할 수 있습니다.";
+"onboarding.getStarted" = "시작하기";
+"onboarding.language" = "언어";
+"onboarding.privacy" = "모든 연결은 로컬 네트워크에 유지됩니다. 클라우드 계정이나 추적은 없습니다.";
+"onboarding.step1.title" = "간편한 페어링";
+"onboarding.step1.body" = "QR 코드를 스캔하거나 주변 Wi-Fi 또는 USB 케이블로 연결하세요.";
+"onboarding.step2.title" = "직접 제어하는 보안";
+"onboarding.step2.body" = "로컬 연결에는 계정이 필요 없습니다. 새 기기는 Mac에서 직접 승인하세요.";
+"onboarding.step3.title" = "자연스럽게 이어지는 작업";
+"onboarding.step3.body" = "도구를 오갈 필요 없이 콘텐츠를 옮기고 휴대전화를 제어하세요.";
+
+/* Settings */
+"settings.tab.general" = "일반";
+"settings.tab.clipboard" = "클립보드";
+"settings.tab.notifications" = "알림";
+"settings.tab.remote" = "원격";
+"settings.language" = "언어";
+"settings.language.note" = "변경 사항은 지원되는 화면에 즉시 적용됩니다.";
+"settings.restartNote" = "일부 시스템 메뉴와 대화상자는 LinkToMac을 다시 시작한 후에 업데이트됩니다.";
+
+/* Status */
+"status.connected" = "연결됨";
+"status.waiting" = "기기 대기 중";
+"status.disconnected" = "연결 끊김";
+"status.reconnecting" = "다시 연결 중";
+
+/* Common Actions */
+"action.connect" = "연결";
+"action.disconnect" = "연결 해제";
+"action.pair" = "페어링";
+"action.decline" = "거부";
+"action.acceptPair" = "수락 및 페어링";
+"action.cancel" = "취소";
+"action.done" = "완료";
+"action.refresh" = "새로 고침";
+"action.clear" = "지우기";
+"action.copy" = "복사";
+"action.send" = "보내기";
+"action.stop" = "중지";
+"action.open" = "열기";
+"action.retry" = "다시 시도";
+"action.save" = "저장";
+"action.close" = "닫기";
+"action.quit" = "종료";
+"action.settings" = "설정";
+"action.ringPhone" = "Android 휴대전화 울리기";
+"action.stopRinging" = "벨소리 중지";
+
+/* Pairing & Menu */
+"pairing.request.title" = "페어링 요청";
+"pairing.request.body" = "직접 시작한 연결인 경우에만 수락하세요. 페어링된 기기는 알림, 파일, 원격 제어 등 허용된 기능에 접근할 수 있습니다.";
+"menu.openApp" = "LinkToMac 열기";
+"menu.pairDevice" = "기기 페어링…";

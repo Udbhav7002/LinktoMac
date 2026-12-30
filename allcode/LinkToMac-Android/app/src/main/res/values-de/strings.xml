@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LinkToMac</string>
+    <string name="accessibility_service_desc">Ermöglicht drahtlose Touch-Eingaben, Navigationsgesten und Bildschirmübertragung von deinem Mac.</string>
+
+    <!-- Navigation -->
+    <string name="tab_home">Start</string>
+    <string name="tab_settings">Einstellungen</string>
+
+    <!-- Actions -->
+    <string name="action_connect">Verbinden</string>
+    <string name="action_disconnect">Trennen</string>
+    <string name="action_scan_qr">QR-Code scannen</string>
+    <string name="action_connect_usb">Per USB verbinden</string>
+    <string name="action_setup">Einrichten</string>
+    <string name="action_help">Verbindungshilfe</string>
+    <string name="action_dismiss">Schließen</string>
+    <string name="action_cancel">Abbrechen</string>
+    <string name="action_done">Fertig</string>
+    <string name="action_retry">Erneut versuchen</string>
+    <string name="action_manage">Verwalten</string>
+    <string name="action_open_settings">Einstellungen öffnen</string>
+    <string name="action_troubleshoot">Verbindung prüfen</string>
+    <string name="action_sign_in_google">Mit Google anmelden</string>
+    <string name="action_sign_out">Abmelden</string>
+
+    <!-- Connection status -->
+    <string name="status_not_connected">Nicht verbunden</string>
+    <string name="status_connecting">Verbindung wird hergestellt…</string>
+    <string name="status_reconnecting">Verbindung wird wiederhergestellt…</string>
+    <string name="status_connected_usb">Über USB verbunden</string>
+    <string name="status_connected_wifi">Über WLAN verbunden</string>
+    <string name="status_connected_relay">Über Relay verbunden</string>
+    <string name="status_waiting_approval">Warten auf Freigabe auf dem Mac</string>
+    <string name="status_mac_found_nearby">Mac in der Nähe gefunden</string>
+
+    <!-- Quick actions & clipboard -->
+    <string name="quick_actions_title">Dateien und Zwischenablage</string>
+    <string name="action_send_file">Datei senden</string>
+    <string name="action_push_clipboard">Zwischenablage senden</string>
+    <string name="action_save_image">Bild speichern</string>
+    <string name="clipboard_history_title">Verlauf der Zwischenablage</string>
+    <string name="clipboard_empty">Noch keine Einträge in der Zwischenablage</string>
+    <string name="toast_sent_to_mac">An Mac gesendet</string>
+    <string name="toast_queued_for_mac">Für Mac in der Warteschlange</string>
+    <string name="toast_image_saved">Bild in Galerie gespeichert</string>
+
+    <!-- Settings & language -->
+    <string name="settings_language_title">Sprache</string>
+    <string name="settings_language_subtitle">Wähle die Anzeigesprache für LinkToMac</string>
+    <string name="language_system">Systemstandard</string>
+    <string name="settings_account_title">Konto</string>
+    <string name="settings_permissions_title">Berechtigungen und Einrichtung</string>
+    <string name="settings_remote_title">Fernzugriff</string>
+    <string name="settings_manual_address_title">Über Adresse verbinden</string>
+    <string name="settings_manual_address_hint">IP-Adresse oder Hostname des Mac</string>
+    <string name="settings_connection_help_subtitle">WLAN, USB und häufige Probleme prüfen</string>
+</resources>

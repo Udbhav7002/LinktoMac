@@ -68,7 +68,8 @@ object ReconnectPlanner {
             return if (ctx.usbBridgeLive) {
                 ReconnectTarget(ctx.savedHost!!, ctx.savedPort, "USB")
             } else if (lanFallback != null) {
-                ReconnectTarget(lanFallback, DEFAULT_PORT, transportFor(lanFallback, false))
+                val port = ctx.savedPort.takeIf { it in 1..65535 } ?: DEFAULT_PORT
+                ReconnectTarget(lanFallback, port, transportFor(lanFallback, false))
             } else {
                 null // no cable bridge and no LAN memory — the USB monitor probes instead
             }

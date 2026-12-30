@@ -2,4 +2,57 @@
 <resources>
     <string name="app_name">LinkToMac</string>
     <string name="accessibility_service_desc">Enables remote wireless touch input, navigation gestures, and screen capture streaming from your Mac.</string>
+
+    <!-- Navigation -->
+    <string name="tab_home">Home</string>
+    <string name="tab_settings">Settings</string>
+
+    <!-- Actions -->
+    <string name="action_connect">Connect</string>
+    <string name="action_disconnect">Disconnect</string>
+    <string name="action_scan_qr">Scan QR code</string>
+    <string name="action_connect_usb">Connect over USB</string>
+    <string name="action_setup">Set up</string>
+    <string name="action_help">Connection help</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_done">Done</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_manage">Manage</string>
+    <string name="action_open_settings">Open settings</string>
+    <string name="action_troubleshoot">Troubleshoot connection</string>
+    <string name="action_sign_in_google">Sign in with Google</string>
+    <string name="action_sign_out">Sign out</string>
+
+    <!-- Connection status -->
+    <string name="status_not_connected">Not connected</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_reconnecting">Reconnecting…</string>
+    <string name="status_connected_usb">Connected over USB</string>
+    <string name="status_connected_wifi">Connected over Wi-Fi</string>
+    <string name="status_connected_relay">Connected via relay</string>
+    <string name="status_waiting_approval">Waiting for approval on Mac</string>
+    <string name="status_mac_found_nearby">Mac found nearby</string>
+
+    <!-- Quick actions & clipboard -->
+    <string name="quick_actions_title">Files and clipboard</string>
+    <string name="action_send_file">Send file</string>
+    <string name="action_push_clipboard">Push clipboard</string>
+    <string name="action_save_image">Save image</string>
+    <string name="clipboard_history_title">Clipboard history</string>
+    <string name="clipboard_empty">No clipboard items yet</string>
+    <string name="toast_sent_to_mac">Sent to Mac</string>
+    <string name="toast_queued_for_mac">Queued for Mac</string>
+    <string name="toast_image_saved">Image saved to gallery</string>
+
+    <!-- Settings & language -->
+    <string name="settings_language_title">Language</string>
+    <string name="settings_language_subtitle">Choose the display language for LinkToMac</string>
+    <string name="language_system">System default</string>
+    <string name="settings_account_title">Account</string>
+    <string name="settings_permissions_title">Permissions and device setup</string>
+    <string name="settings_remote_title">Remote access</string>
+    <string name="settings_manual_address_title">Connect by address</string>
+    <string name="settings_manual_address_hint">Mac IP address or hostname</string>
+    <string name="settings_connection_help_subtitle">Check Wi-Fi, USB, and common setup problems</string>
 </resources>

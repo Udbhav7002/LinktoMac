@@ -1,0 +1,66 @@
+/* Sidebar Navigation */
+"nav.dashboard" = "Dashboard";
+"nav.messages" = "Messages";
+"nav.contacts" = "Contacts";
+"nav.notifications" = "Notifications";
+"nav.files" = "Files";
+"nav.photos" = "Photos";
+"nav.clipboard" = "Clipboard";
+"nav.mirrorCamera" = "Mirror & Camera";
+"nav.pairDevice" = "Pair Device";
+
+/* Onboarding */
+"onboarding.title" = "Your Android, on your Mac";
+"onboarding.subtitle" = "Connect once to bring notifications, messages, files, clipboard, and screen control into one private workspace.";
+"onboarding.getStarted" = "Get started";
+"onboarding.language" = "Language";
+"onboarding.privacy" = "Connections stay on your local network. No cloud account or tracking.";
+"onboarding.step1.title" = "Simple pairing";
+"onboarding.step1.body" = "Scan a QR code, use nearby Wi-Fi, or connect a USB cable.";
+"onboarding.step2.title" = "You stay in control";
+"onboarding.step2.body" = "Local connections need no account. Approve each new device on your Mac.";
+"onboarding.step3.title" = "Everything works together";
+"onboarding.step3.body" = "Move content and control your phone without switching between tools.";
+
+/* Settings */
+"settings.tab.general" = "General";
+"settings.tab.clipboard" = "Clipboard";
+"settings.tab.notifications" = "Notifications";
+"settings.tab.remote" = "Remote";
+"settings.language" = "Language";
+"settings.language.note" = "Changes apply immediately across supported views.";
+"settings.restartNote" = "Some system menus and dialogs update after restarting LinkToMac.";
+
+/* Status */
+"status.connected" = "Connected";
+"status.waiting" = "Waiting for device";
+"status.disconnected" = "Disconnected";
+"status.reconnecting" = "Reconnecting";
+
+/* Common Actions */
+"action.connect" = "Connect";
+"action.disconnect" = "Disconnect";
+"action.pair" = "Pair";
+"action.decline" = "Decline";
+"action.acceptPair" = "Accept and pair";
+"action.cancel" = "Cancel";
+"action.done" = "Done";
+"action.refresh" = "Refresh";
+"action.clear" = "Clear";
+"action.copy" = "Copy";
+"action.send" = "Send";
+"action.stop" = "Stop";
+"action.open" = "Open";
+"action.retry" = "Retry";
+"action.save" = "Save";
+"action.close" = "Close";
+"action.quit" = "Quit";
+"action.settings" = "Settings";
+"action.ringPhone" = "Ring My Android Phone";
+"action.stopRinging" = "Stop Ringing Phone";
+
+/* Pairing & Menu */
+"pairing.request.title" = "Pairing request";
+"pairing.request.body" = "Only accept if you started this connection. A paired device can access the features you enable, including notifications, files, and remote control.";
+"menu.openApp" = "Open LinkToMac";
+"menu.pairDevice" = "Pair a device…";

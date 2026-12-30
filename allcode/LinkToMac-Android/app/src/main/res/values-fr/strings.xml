@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LinkToMac</string>
+    <string name="accessibility_service_desc">Permet la saisie tactile sans fil à distance, les gestes de navigation et la diffusion de capture d\'écran depuis votre Mac.</string>
+
+    <!-- Navigation -->
+    <string name="tab_home">Accueil</string>
+    <string name="tab_settings">Paramètres</string>
+
+    <!-- Actions -->
+    <string name="action_connect">Connecter</string>
+    <string name="action_disconnect">Déconnecter</string>
+    <string name="action_scan_qr">Scanner un code QR</string>
+    <string name="action_connect_usb">Connecter par USB</string>
+    <string name="action_setup">Configurer</string>
+    <string name="action_help">Aide à la connexion</string>
+    <string name="action_dismiss">Fermer</string>
+    <string name="action_cancel">Annuler</string>
+    <string name="action_done">Terminé</string>
+    <string name="action_retry">Réessayer</string>
+    <string name="action_manage">Gérer</string>
+    <string name="action_open_settings">Ouvrir les paramètres</string>
+    <string name="action_troubleshoot">Dépanner la connexion</string>
+    <string name="action_sign_in_google">Se connecter avec Google</string>
+    <string name="action_sign_out">Se déconnecter</string>
+
+    <!-- Connection status -->
+    <string name="status_not_connected">Non connecté</string>
+    <string name="status_connecting">Connexion…</string>
+    <string name="status_reconnecting">Reconnexion…</string>
+    <string name="status_connected_usb">Connecté par USB</string>
+    <string name="status_connected_wifi">Connecté par Wi-Fi</string>
+    <string name="status_connected_relay">Connecté via relais</string>
+    <string name="status_waiting_approval">En attente d\'approbation sur le Mac</string>
+    <string name="status_mac_found_nearby">Mac détecté à proximité</string>
+
+    <!-- Quick actions & clipboard -->
+    <string name="quick_actions_title">Fichiers et presse-papiers</string>
+    <string name="action_send_file">Envoyer un fichier</string>
+    <string name="action_push_clipboard">Envoyer le presse-papiers</string>
+    <string name="action_save_image">Enregistrer l\'image</string>
+    <string name="clipboard_history_title">Historique du presse-papiers</string>
+    <string name="clipboard_empty">Aucun élément dans le presse-papiers</string>
+    <string name="toast_sent_to_mac">Envoyé au Mac</string>
+    <string name="toast_queued_for_mac">En file d\'attente pour le Mac</string>
+    <string name="toast_image_saved">Image enregistrée dans la galerie</string>
+
+    <!-- Settings & language -->
+    <string name="settings_language_title">Langue</string>
+    <string name="settings_language_subtitle">Choisissez la langue d\'affichage de LinkToMac</string>
+    <string name="language_system">Langue du système</string>
+    <string name="settings_account_title">Compte</string>
+    <string name="settings_permissions_title">Autorisations et configuration</string>
+    <string name="settings_remote_title">Accès à distance</string>
+    <string name="settings_manual_address_title">Connexion par adresse</string>
+    <string name="settings_manual_address_hint">Adresse IP ou nom d\'hôte du Mac</string>
+    <string name="settings_connection_help_subtitle">Vérifier le Wi-Fi, l\'USB et les problèmes courants</string>
+</resources>

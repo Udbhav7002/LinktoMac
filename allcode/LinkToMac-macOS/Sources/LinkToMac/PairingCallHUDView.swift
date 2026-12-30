@@ -20,7 +20,41 @@ struct PairingQRSetupView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: LS.xl) {
-                SectionHeader(title: "Pair your Android", subtitle: "Install LinkToMac on your phone, choose a connection method, then scan the QR code")
+                SectionHeader(title: "Pair your Android", subtitle: "Install LinkToMac on any Android phone, choose a connection method, then scan the QR code. Multiple phones can stay connected at once.")
+
+                if !conn.connectedDevices.isEmpty {
+                    MacCard {
+                        VStack(alignment: .leading, spacing: LS.s) {
+                            Text("Connected phones (\(conn.connectedDevices.count))")
+                                .font(.headline)
+                            ForEach(conn.connectedDevices) { device in
+                                let isActive = device.id == conn.activeSessionId
+                                HStack(spacing: LS.s) {
+                                    StatusDot(state: .connected)
+                                    Text(device.name).font(.callout.weight(.medium))
+                                    Text("\(device.transport) · \(device.batteryLevel)%")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    if isActive {
+                                        Text("Active")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(Color.white)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Capsule().fill(LinkTheme.accent))
+                                    }
+                                    Spacer()
+                                    if !isActive {
+                                        Button("Set Active") { conn.selectActiveDevice(device.id) }
+                                            .controlSize(.small)
+                                    }
+                                    Button("Disconnect") { conn.disconnectDevice(device.id) }
+                                        .controlSize(.small)
+                                }
+                            }
+                        }
+                    }
+                }
 
                 Picker("Connection method", selection: $mode) {
                     ForEach(PairingMode.allCases) { item in
@@ -32,6 +66,8 @@ struct PairingQRSetupView: View {
                 .onChange(of: mode) { newMode in
                     if newMode == .remote && !tunnel.isRunning && !tunnel.isConnecting {
                         tunnel.startTunnel()
+                    } else if newMode == .local {
+                        tunnel.stopTunnel()
                     }
                 }
 
@@ -81,7 +117,7 @@ struct PairingQRSetupView: View {
             }
             .padding(.horizontal, LS.xxl)
             .padding(.bottom, LS.xxl)
-            .frame(maxWidth: 1000)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(LinkTheme.canvas)
         .task(id: qrPayload) {
@@ -166,9 +202,9 @@ struct PairingQRSetupView: View {
                 instruction("2", "Scan and approve", "Point the phone camera at this code. Accept the pairing request if macOS asks.")
                 instruction("3", "Keep permissions focused", "Enable only the Android features you want to use on this Mac.")
                 Divider()
-                LabeledContent("Mac address", value: mode == .local ? conn.localIPAddress : (tunnel.publicHost ?? "Starting…"))
+                LabeledContent("Mac IP", value: mode == .local ? conn.localIPAddress : (tunnel.publicHost ?? "Starting…"))
                     .font(.caption)
-                LabeledContent("Port", value: "\(mode == .local ? Int(conn.listenPort) : (tunnel.publicPort ?? 0))")
+                LabeledContent("Port", value: portDisplayValue)
                     .font(.caption)
                 if mode == .remote {
                     Text("Remote traffic passes through Pinggy. Turn off the relay when you no longer need it.")
@@ -177,6 +213,16 @@ struct PairingQRSetupView: View {
                 }
             }
         }
+    }
+
+    private var portDisplayValue: String {
+        if mode == .local {
+            return "\(conn.listenPort)"
+        }
+        if let port = tunnel.publicPort, port > 0 {
+            return "\(port)"
+        }
+        return "Starting…"
     }
 
     private var usbStatus: String {
@@ -227,35 +273,154 @@ struct PairingQRSetupView: View {
 
 struct IncomingCallHUDView: View {
     @ObservedObject private var conn = ConnectionManager.shared
+    @LocalState private var selectedPresetIndex = 0
+    @LocalState private var customSmsReply = ""
+
+    private static let presetIndexKey = "LinkToMac.CallDeclinePresetIndex"
+    private static let customMessageKey = "LinkToMac.CallDeclineCustomMessage"
+    private static let smsPresets = [
+        "I’m at my desk right now — I’ll call you back shortly.",
+        "I’m in a meeting. I’ll call you back soon.",
+        "Can’t talk right now. Please send a text."
+    ]
+    private static let customPresetIndex = smsPresets.count
+
+    private var isRinging: Bool {
+        conn.callState.state == "RINGING"
+    }
+
+    private var trimmedPhoneNumber: String {
+        conn.callState.phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canDeclineWithSms: Bool {
+        guard !trimmedPhoneNumber.isEmpty else { return false }
+        let lowered = trimmedPhoneNumber.lowercased()
+        return lowered != "unknown" && lowered != "cellular call"
+    }
+
+    private var activeSmsReply: String {
+        let raw = selectedPresetIndex < Self.smsPresets.count
+            ? Self.smsPresets[selectedPresetIndex]
+            : customSmsReply
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var displayCallerName: String {
+        let name = conn.callState.contactName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        return trimmedPhoneNumber.isEmpty ? "Unknown caller" : trimmedPhoneNumber
+    }
+
+    private var declineSmsTooltip: String {
+        if !canDeclineWithSms {
+            return "Unavailable — caller phone number is missing or reported as Unknown/Cellular Call."
+        }
+        if activeSmsReply.isEmpty {
+            return "Enter a quick reply message to decline with SMS."
+        }
+        return "Decline this call and send the selected SMS reply."
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: LS.xl) {
-            Label(conn.callState.state == "RINGING" ? "Incoming call" : "Call in progress", systemImage: "phone.fill")
+        VStack(alignment: .leading, spacing: LS.l) {
+            HStack {
+                Label(
+                    isRinging
+                        ? (conn.activeCallDeviceName.map { "Incoming call on \($0)" } ?? "Incoming call")
+                        : (conn.activeCallDeviceName.map { "Call in progress on \($0)" } ?? "Call in progress"),
+                    systemImage: isRinging ? "phone.arrow.down.left.fill" : "phone.fill"
+                )
                 .font(.title2.bold())
+                Spacer()
+                if !isRinging {
+                    Label(
+                        conn.callState.isMuted ? "Mic muted" : "Mic on",
+                        systemImage: conn.callState.isMuted ? "mic.slash.fill" : "mic.fill"
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(conn.callState.isMuted ? LinkTheme.warning : Color.secondary)
+                }
+            }
+
             VStack(alignment: .leading, spacing: LS.xs) {
-                Text(conn.callState.contactName).font(.title3)
-                Text(conn.callState.phoneNumber).foregroundStyle(.secondary)
+                Text(displayCallerName).font(.title3)
+                if !trimmedPhoneNumber.isEmpty && trimmedPhoneNumber != displayCallerName {
+                    Text(trimmedPhoneNumber).foregroundStyle(.secondary)
+                }
                 Text("Call audio stays on your phone.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            HStack {
-                if conn.callState.state == "RINGING" {
-                    Button("Decline", role: .destructive) { conn.sendCallAction("DECLINE") }
-                    Button("Reply by SMS") {
-                        conn.sendCallAction("DECLINE_WITH_SMS", smsReply: "I’m at my desk right now — I’ll call you back shortly.")
+
+            if isRinging {
+                VStack(alignment: .leading, spacing: LS.s) {
+                    Picker("Quick reply", selection: $selectedPresetIndex) {
+                        ForEach(Array(Self.smsPresets.enumerated()), id: \.offset) { index, preset in
+                            Text(preset).tag(index)
+                        }
+                        Text("Custom message…").tag(Self.customPresetIndex)
                     }
+                    .pickerStyle(.menu)
+                    .disabled(!canDeclineWithSms)
+
+                    if selectedPresetIndex == Self.customPresetIndex {
+                        TextField("Type a custom SMS reply…", text: $customSmsReply)
+                            .textFieldStyle(.roundedBorder)
+                            .disabled(!canDeclineWithSms)
+                    }
+
+                    if !canDeclineWithSms {
+                        Text("Caller number unavailable — Decline with SMS is disabled.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(LS.m)
+                .background(LinkTheme.surfaceAlt)
+                .clipShape(RoundedRectangle(cornerRadius: LR.row, style: .continuous))
+            }
+
+            HStack(spacing: LS.s) {
+                if isRinging {
+                    Button("Decline", role: .destructive) { conn.sendCallAction("DECLINE") }
+                    Button("Decline with SMS") {
+                        conn.sendCallAction("DECLINE_WITH_SMS", smsReply: activeSmsReply)
+                    }
+                    .disabled(!canDeclineWithSms || activeSmsReply.isEmpty)
+                    .help(declineSmsTooltip)
                     Spacer()
                     Button("Answer") { conn.sendCallAction("ANSWER") }
                         .buttonStyle(.borderedProminent)
                 } else {
-                    Button(conn.callState.isMuted ? "Unmute" : "Mute") { conn.sendCallAction("MUTE") }
+                    Button {
+                        conn.sendCallAction("MUTE")
+                    } label: {
+                        Label(
+                            conn.callState.isMuted ? "Mic muted" : "Mute mic",
+                            systemImage: conn.callState.isMuted ? "mic.slash.fill" : "mic.fill"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(conn.callState.isMuted ? LinkTheme.warning : nil)
+                    .help(conn.callState.isMuted ? "Click to unmute phone microphone" : "Click to mute phone microphone")
                     Spacer()
                     Button("End call", role: .destructive) { conn.sendCallAction("END") }
                 }
             }
         }
         .padding(LS.xxl)
-        .frame(width: 440)
+        .frame(width: 480)
+        .onAppear {
+            let storedIndex = UserDefaults.standard.integer(forKey: Self.presetIndexKey)
+            selectedPresetIndex = min(max(storedIndex, 0), Self.customPresetIndex)
+            customSmsReply = UserDefaults.standard.string(forKey: Self.customMessageKey) ?? ""
+        }
+        .onChange(of: selectedPresetIndex) { newValue in
+            UserDefaults.standard.set(newValue, forKey: Self.presetIndexKey)
+        }
+        .onChange(of: customSmsReply) { newValue in
+            UserDefaults.standard.set(newValue, forKey: Self.customMessageKey)
+        }
     }
 }

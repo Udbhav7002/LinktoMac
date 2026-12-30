@@ -155,6 +155,7 @@ public final class PinggyTunnelManager: ObservableObject {
             "\(target.user)@\(target.host)",
             // TOFU preserves usability on first connection while detecting a
             // changed relay host key on every later connection.
+            "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=accept-new",
             "-o", "UserKnownHostsFile=\(knownHostsPath)",
             "-o", "ServerAliveInterval=15",
@@ -178,17 +179,22 @@ public final class PinggyTunnelManager: ObservableObject {
 
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty else { return }
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                return
+            }
             if let chunk = String(data: data, encoding: .utf8) {
                 Task { @MainActor in
-                    self?.handleIncomingOutput(chunk)
+                    guard let self = self, handle === self.stdoutPipe?.fileHandleForReading else { return }
+                    self.handleIncomingOutput(chunk)
                 }
             }
         }
 
         proc.terminationHandler = { [weak self] terminatedProc in
             Task { @MainActor in
-                self?.handleProcessExited(code: terminatedProc.terminationStatus)
+                guard let self = self, terminatedProc === self.process else { return }
+                self.handleProcessExited(code: terminatedProc.terminationStatus)
             }
         }
 
@@ -264,7 +270,7 @@ public final class PinggyTunnelManager: ObservableObject {
             proc.terminate()
             let pid = proc.processIdentifier
             DispatchQueue.global().asyncAfter(deadline: .now() + 1.0) {
-                if pid > 0 {
+                if pid > 0 && proc.isRunning {
                     kill(pid, SIGKILL)
                 }
             }

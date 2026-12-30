@@ -10,6 +10,7 @@ object WireProtocol {
     const val FRAME_FILE_CHUNK: Byte = 0x02
     const val FRAME_VIDEO_JPEG: Byte = 0x03
     const val FRAME_AUDIO_PCM: Byte  = 0x04
+    const val FRAME_VIDEO_H264: Byte = 0x05
 
     fun packFrame(frameType: Byte, payload: ByteArray): ByteArray {
         val buffer = ByteBuffer.allocate(5 + payload.size).order(ByteOrder.BIG_ENDIAN)

@@ -4,6 +4,16 @@
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>fr</string>
+        <string>es</string>
+        <string>de</string>
+        <string>nl</string>
+        <string>it</string>
+        <string>ko</string>
+    </array>
     <key>CFBundleExecutable</key>
     <string>LinkToMac</string>
     <key>CFBundleIdentifier</key>
@@ -33,6 +43,22 @@
     <key>NSBonjourServices</key>
     <array>
         <string>_linktomac._tcp</string>
+    </array>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Any File</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.data</string>
+                <string>public.item</string>
+            </array>
+        </dict>
     </array>
 </dict>
 </plist>

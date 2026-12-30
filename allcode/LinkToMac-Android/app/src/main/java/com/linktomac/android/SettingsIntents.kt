@@ -170,21 +170,22 @@ object SettingsIntents {
     /**
      * Live state of every journey permission.
      *
-     * - NOTIFICATIONS_ACCESS — the notification listener is enabled
-     *   (Settings.Secure "enabled_notification_listeners", matrix §1).
+     * - NOTIFICATIONS_ACCESS — the notification listener is enabled in
+     *   Settings and actively bound ([LinkNotificationService.isListenerBound]).
      * - ACCESSIBILITY — [LinkTouchAccessibilityService] is connected.
      * - BATTERY — the app is on the battery-optimization allowlist.
      * - CAMERA_MIC / COMMS_SMS_PHONE / FILES — every permission in that
      *   group's own bundle is granted (no superset bundles, matrix §5).
      */
     fun permissionStates(context: Context): Map<PermissionKey, Boolean> {
-        val notifications = try {
+        val notificationsEnabledInSettings = try {
             Settings.Secure.getString(
                 context.contentResolver, "enabled_notification_listeners"
             )?.contains(context.packageName) == true
         } catch (_: Exception) {
             false
         }
+        val notifications = notificationsEnabledInSettings && LinkNotificationService.isListenerBound
 
         val battery = try {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -202,7 +203,11 @@ object SettingsIntents {
 
         val comms = COMMS_PERMISSIONS.all { granted(it) }
 
-        val files = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val files = if (Build.VERSION.SDK_INT >= 34) {
+            (granted(Manifest.permission.READ_MEDIA_IMAGES) &&
+                granted(Manifest.permission.READ_MEDIA_VIDEO)) ||
+                granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             granted(Manifest.permission.READ_MEDIA_IMAGES) &&
                 granted(Manifest.permission.READ_MEDIA_VIDEO)
         } else {
@@ -218,6 +223,16 @@ object SettingsIntents {
             PermissionKey.FILES to files,
         )
     }
+
+    /** True on Android <13 or when POST_NOTIFICATIONS runtime permission is granted. */
+    fun hasPostNotificationsPermission(context: Context): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
 
     /** The Calls/SMS/Contacts group's own bundle — nothing else rides in it. */
     private val COMMS_PERMISSIONS = arrayOf(
