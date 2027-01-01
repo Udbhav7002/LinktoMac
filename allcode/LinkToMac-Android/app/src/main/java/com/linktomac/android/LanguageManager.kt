@@ -27,6 +27,19 @@ object LanguageManager {
     )
 
     fun getSelectedCode(context: Context): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                val lm = context.getSystemService(LocaleManager::class.java)
+                if (lm != null) {
+                    val locales = lm.applicationLocales
+                    if (locales.isEmpty) return CODE_SYSTEM
+                    val tag = locales.get(0)?.language?.lowercase().orEmpty()
+                    if (SUPPORTED.any { it.code == tag }) return tag
+                }
+            } catch (_: Throwable) {
+                // Fall back to SharedPreferences below.
+            }
+        }
         val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_LANGUAGE, CODE_SYSTEM)
             ?: CODE_SYSTEM
@@ -43,19 +56,28 @@ object LanguageManager {
     }
 
     fun applySavedLanguage(context: Context) {
-        val saved = getSelectedCode(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (saved == CODE_SYSTEM) return
             try {
                 val lm = context.getSystemService(LocaleManager::class.java) ?: return
-                if (lm.applicationLocales.isEmpty) {
-                    lm.applicationLocales = LocaleList.forLanguageTags(saved)
+                val systemLocales = lm.applicationLocales
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                // Treat Android 13+ LocaleManager as source of truth: if the user cleared it
+                // back to "System default" in System Settings, sync prefs instead of undoing it.
+                val resolved = if (systemLocales.isEmpty) {
+                    CODE_SYSTEM
+                } else {
+                    val tag = systemLocales.get(0)?.language?.lowercase().orEmpty()
+                    if (SUPPORTED.any { it.code == tag }) tag else CODE_SYSTEM
+                }
+                if (prefs.getString(KEY_LANGUAGE, CODE_SYSTEM) != resolved) {
+                    prefs.edit().putString(KEY_LANGUAGE, resolved).apply()
                 }
             } catch (_: Throwable) {
                 // Ignore if system LocaleManager is unavailable.
             }
             return
         }
+        val saved = getSelectedCode(context)
         applyLegacyLocale(context, saved)
     }
 

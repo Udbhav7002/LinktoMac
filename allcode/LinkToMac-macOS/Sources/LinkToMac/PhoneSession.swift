@@ -27,7 +27,7 @@ final class PhoneSession {
     let connection: NWConnection
     let endpointHost: String
     let isLoopback: Bool
-    let isRelay: Bool
+    var isRelay: Bool
     let connectedAt: Date = Date()
 
     var deviceKey: String

@@ -116,8 +116,9 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
                 }
                 content.userInfo = info
 
+                let identifier = sessionId.map { "\($0)::\(item.id)" } ?? item.id
                 let request = UNNotificationRequest(
-                    identifier: item.id,
+                    identifier: identifier,
                     content: content,
                     trigger: nil
                 )
@@ -193,13 +194,7 @@ final class NotificationCenterBridge: NSObject, UNUserNotificationCenterDelegate
 
             case Self.actionMuteApp:
                 if let packageName, !packageName.isEmpty {
-                    let conn = ConnectionManager.shared
-                    conn.mutedApps.insert(packageName)
-                    let ids = conn.notifications
-                        .filter { $0.packageName == packageName }
-                        .map(\.id)
-                    conn.notifications.removeAll { $0.packageName == packageName }
-                    self.removeDelivered(ids: ids)
+                    ConnectionManager.shared.muteApp(packageName)
                 }
 
             case UNNotificationDefaultActionIdentifier:

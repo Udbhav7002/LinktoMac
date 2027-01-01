@@ -31,15 +31,19 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.64</string>
+    <string>1.65</string>
     <key>CFBundleVersion</key>
-    <string>164</string>
+    <string>165</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>LinkToMac connects directly to your Android phone over local Wi-Fi and USB for files, media, and screen mirroring.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>LinkToMac uses your camera only when you allow video calls inside embedded web messaging.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>LinkToMac uses your microphone only when you send voice notes or join calls inside embedded web messaging.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_linktomac._tcp</string>

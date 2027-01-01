@@ -26,6 +26,10 @@ object SmsLiveObserver {
 
     @Synchronized
     fun start(context: Context) {
+        if (!BuildConfig.ENABLE_RESTRICTED_SMS_CALL_LOG) return
+        if (context.checkSelfPermission(android.Manifest.permission.READ_SMS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
         if (observer != null) return
         val ctx = context.applicationContext
         val exec = getOrCreateExecutor()
@@ -75,26 +79,27 @@ object SmsLiveObserver {
     private fun scheduleDebouncedSync(exec: ExecutorService) {
         pendingSync?.let { mainHandler.removeCallbacks(it) }
         val task = Runnable {
-            val ctx: Context
-            val targetExec: ExecutorService
             synchronized(this@SmsLiveObserver) {
                 pendingSync = null
                 if (observer == null) return@Runnable
-                ctx = appContext ?: return@Runnable
-                targetExec = exec
-            }
-            if (targetExec.isShutdown) return@Runnable
-            targetExec.execute {
-                if (LinkConnectionService.instance == null || !LinkConnectionService.isConnectedState) {
-                    return@execute
-                }
-                LinkConnectionService.runWhenAuthenticated {
-                    if (!LinkConnectionService.isConnectedState) return@runWhenAuthenticated
-                    try {
-                        SmsContactsCallBridge.syncSmsAndContactsToMac(ctx)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Live SMS sync failed: ${e.message}")
+                val ctx = appContext ?: return@Runnable
+                if (exec.isShutdown) return@Runnable
+                try {
+                    exec.execute {
+                        if (LinkConnectionService.instance == null || !LinkConnectionService.isConnectedState) {
+                            return@execute
+                        }
+                        LinkConnectionService.runWhenAuthenticated {
+                            if (!LinkConnectionService.isConnectedState) return@runWhenAuthenticated
+                            try {
+                                SmsContactsCallBridge.syncSmsAndContactsToMac(ctx)
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Live SMS sync failed: ${e.message}")
+                            }
+                        }
                     }
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    // Observer stopped concurrently; safe to ignore.
                 }
             }
         }

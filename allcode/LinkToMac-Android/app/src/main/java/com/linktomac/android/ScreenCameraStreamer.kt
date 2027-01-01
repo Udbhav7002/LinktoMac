@@ -33,14 +33,18 @@ import kotlin.math.min
 object ScreenCameraStreamer {
     private const val TAG = "ScreenCamStreamer"
 
-    private var streamJob: Job? = null
-    private var cameraDevice: CameraDevice? = null
-    private var cameraCaptureSession: CameraCaptureSession? = null
-    private var imageReader: ImageReader? = null
-    private var workerThread: HandlerThread? = null
-    private var virtualDisplay: VirtualDisplay? = null
-    private var projectionCallback: MediaProjection.Callback? = null
-    private var projectionCallbackOwner: MediaProjection? = null
+    private val stateLock = Any()
+    @Volatile private var streamJob: Job? = null
+    @Volatile private var cameraDevice: CameraDevice? = null
+    @Volatile private var cameraCaptureSession: CameraCaptureSession? = null
+    @Volatile private var imageReader: ImageReader? = null
+    @Volatile private var workerThread: HandlerThread? = null
+    @Volatile private var virtualDisplay: VirtualDisplay? = null
+    @Volatile private var projectionCallback: MediaProjection.Callback? = null
+    @Volatile private var projectionCallbackOwner: MediaProjection? = null
+    @Volatile private var remoteEncoder: MediaCodec? = null
+    @Volatile private var remoteEncoderVd: VirtualDisplay? = null
+    @Volatile private var remoteInputSurface: Surface? = null
 
     // Monotonic generation bumped on every stopAllStreams() so async callbacks
     // from a dying camera/encoder/projection session never clobber a newer one.
@@ -74,8 +78,8 @@ object ScreenCameraStreamer {
         val h264Fps: Int,
         val frameIntervalMs: Long
     ) {
-        FAST("fast", 360, 40, 360, 640, 600_000, 20, 45L),
-        BALANCED("balanced", 480, 55, 540, 960, 1_100_000, 24, 50L),
+        FAST("fast", 360, 40, 368, 640, 600_000, 20, 45L),
+        BALANCED("balanced", 480, 55, 544, 960, 1_100_000, 24, 50L),
         SHARP("sharp", 720, 72, 720, 1280, 2_000_000, 30, 50L);
 
         companion object {
@@ -101,22 +105,22 @@ object ScreenCameraStreamer {
         val mode = payload.optString("mode")
         when (mode) {
             "REMOTE_TAP" -> {
-                val normX = payload.optString("x").toFloatOrNull() ?: return
-                val normY = payload.optString("y").toFloatOrNull() ?: return
+                val normX = payload.optString("x").toFloatOrNull()?.takeIf { it.isFinite() } ?: return
+                val normY = payload.optString("y").toFloatOrNull()?.takeIf { it.isFinite() } ?: return
                 if (!requireAccessibility()) return
                 LinkTouchAccessibilityService.instance?.performNormalizedTap(normX, normY)
             }
             "REMOTE_LONG_PRESS" -> {
-                val normX = payload.optString("x").toFloatOrNull() ?: return
-                val normY = payload.optString("y").toFloatOrNull() ?: return
+                val normX = payload.optString("x").toFloatOrNull()?.takeIf { it.isFinite() } ?: return
+                val normY = payload.optString("y").toFloatOrNull()?.takeIf { it.isFinite() } ?: return
                 val durationMs = payload.optString("durationMs").toLongOrNull() ?: 650L
                 if (!requireAccessibility()) return
                 LinkTouchAccessibilityService.instance?.performNormalizedLongPress(normX, normY, durationMs)
             }
             "REMOTE_TOUCH" -> {
                 // Continuous live mouse drag / swipe from the Mac.
-                val normX = payload.optString("x").toFloatOrNull() ?: return
-                val normY = payload.optString("y").toFloatOrNull() ?: return
+                val normX = payload.optString("x").toFloatOrNull()?.takeIf { it.isFinite() } ?: return
+                val normY = payload.optString("y").toFloatOrNull()?.takeIf { it.isFinite() } ?: return
                 if (!requireAccessibility()) return
                 when (payload.optString("phase")) {
                     "began" -> LinkTouchAccessibilityService.instance?.beginRemoteDrag(normX, normY)
@@ -126,18 +130,18 @@ object ScreenCameraStreamer {
                 }
             }
             "REMOTE_SCROLL" -> {
-                val normX = payload.optString("x").toFloatOrNull() ?: 0.5f
-                val normY = payload.optString("y").toFloatOrNull() ?: 0.5f
-                val dx = payload.optString("dx").toFloatOrNull() ?: 0f
-                val dy = payload.optString("dy").toFloatOrNull() ?: 0f
+                val normX = payload.optString("x").toFloatOrNull()?.takeIf { it.isFinite() } ?: 0.5f
+                val normY = payload.optString("y").toFloatOrNull()?.takeIf { it.isFinite() } ?: 0.5f
+                val dx = payload.optString("dx").toFloatOrNull()?.takeIf { it.isFinite() } ?: 0f
+                val dy = payload.optString("dy").toFloatOrNull()?.takeIf { it.isFinite() } ?: 0f
                 val phase = payload.optString("phase", "wheel").ifBlank { "wheel" }
                 if (!requireAccessibility()) return
                 LinkTouchAccessibilityService.instance?.performNormalizedScroll(normX, normY, dx, dy, phase)
             }
             "REMOTE_PINCH" -> {
-                val normX = payload.optString("x").toFloatOrNull() ?: 0.5f
-                val normY = payload.optString("y").toFloatOrNull() ?: 0.5f
-                val scale = payload.optString("scale").toFloatOrNull() ?: return
+                val normX = payload.optString("x").toFloatOrNull()?.takeIf { it.isFinite() } ?: 0.5f
+                val normY = payload.optString("y").toFloatOrNull()?.takeIf { it.isFinite() } ?: 0.5f
+                val scale = payload.optString("scale").toFloatOrNull()?.takeIf { it.isFinite() } ?: return
                 if (!requireAccessibility()) return
                 LinkTouchAccessibilityService.instance?.performNormalizedPinch(normX, normY, scale)
             }
@@ -159,19 +163,22 @@ object ScreenCameraStreamer {
             "WEBCAM_BACK" -> {
                 stopAllStreams()
                 activeStreamMode = "WEBCAM_BACK"
-                LinkConnectionService.instance?.upgradeForegroundTypes(camera = true, microphone = false)
+                val hasCam = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                if (hasCam) LinkConnectionService.instance?.upgradeForegroundTypes(camera = true, microphone = false)
                 startCameraStream(context, CameraCharacteristics.LENS_FACING_BACK)
             }
             "WEBCAM_FRONT" -> {
                 stopAllStreams()
                 activeStreamMode = "WEBCAM_FRONT"
-                LinkConnectionService.instance?.upgradeForegroundTypes(camera = true, microphone = false)
+                val hasCam = context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                if (hasCam) LinkConnectionService.instance?.upgradeForegroundTypes(camera = true, microphone = false)
                 startCameraStream(context, CameraCharacteristics.LENS_FACING_FRONT)
             }
             "MIC_STREAM" -> {
                 stopAllStreams()
                 activeStreamMode = "MIC_STREAM"
-                LinkConnectionService.instance?.upgradeForegroundTypes(camera = false, microphone = true)
+                val hasMic = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (hasMic) LinkConnectionService.instance?.upgradeForegroundTypes(camera = false, microphone = true)
                 startMicrophoneStream(context)
             }
             "MIRROR" -> {
@@ -579,8 +586,13 @@ object ScreenCameraStreamer {
                     canvas.drawText("LinkToMac Screen Mirroring", 50f, (targetH / 2 - 40).toFloat(), paint)
                     paint.color = Color.WHITE
                     paint.textSize = 20f
-                    canvas.drawText("Enable LinkToMac Accessibility Service", 50f, (targetH / 2 + 10).toFloat(), paint)
-                    canvas.drawText("on phone for Live Wireless Mirror", 50f, (targetH / 2 + 45).toFloat(), paint)
+                    if (BuildConfig.IS_FULL_FLAVOR) {
+                        canvas.drawText("Enable LinkToMac Accessibility Service", 50f, (targetH / 2 + 10).toFloat(), paint)
+                        canvas.drawText("on phone for Live Wireless Mirror", 50f, (targetH / 2 + 45).toFloat(), paint)
+                    } else {
+                        canvas.drawText("Approve screen capture on your phone", 50f, (targetH / 2 + 10).toFloat(), paint)
+                        canvas.drawText("to start Live Wireless Mirror", 50f, (targetH / 2 + 45).toFloat(), paint)
+                    }
 
                     val baos = ByteArrayOutputStream()
                     bmp.compress(Bitmap.CompressFormat.JPEG, 70, baos)
@@ -629,6 +641,7 @@ object ScreenCameraStreamer {
             )
         } catch (e: Exception) {
             Log.w(TAG, "MediaProjection virtual display failed: ${e.message}")
+            try { projection.stop() } catch (_: Exception) {}
             if (activeMediaProjection === projection) {
                 activeMediaProjection = null
             }
@@ -724,8 +737,8 @@ object ScreenCameraStreamer {
                     return@launch
                 }
 
-                // 1. Send token (36 bytes ASCII, null-padded)
-                val tokenBytes = token.padEnd(36, 0.toChar()).toByteArray(Charsets.US_ASCII)
+                // 1. Send token (36 bytes ASCII, null-padded and truncated)
+                val tokenBytes = token.take(36).padEnd(36, 0.toChar()).toByteArray(Charsets.US_ASCII)
                 s.getOutputStream().write(tokenBytes)
                 s.getOutputStream().flush()
 
@@ -781,10 +794,13 @@ object ScreenCameraStreamer {
             return
         }
 
-        val targetW = width
-        val targetH = height
+        val targetW = (width + 15) and 15.inv()
+        val targetH = (height + 15) and 15.inv()
         var encoder: MediaCodec? = null
         var inputSurface: Surface? = null
+        var encCallback: MediaProjection.Callback? = null
+        val encHt = HandlerThread("LinkToMacRemoteProj").apply { start() }
+        val encHandler = Handler(encHt.looper)
         val encoderVd: VirtualDisplay
         try {
             val q = currentQuality
@@ -798,6 +814,24 @@ object ScreenCameraStreamer {
                 )
             }
 
+            // API 34+ requires registering a MediaProjection.Callback before createVirtualDisplay().
+            val cb = object : MediaProjection.Callback() {
+                override fun onStop() {
+                    if (activeMediaProjection === proj) {
+                        activeMediaProjection = null
+                    }
+                    if (streamGeneration == myGen) {
+                        failStream(StatusCatalog.S.SCREEN_APPROVAL_NEEDED)
+                    }
+                }
+            }
+            proj.registerCallback(cb, encHandler)
+            encCallback = cb
+            synchronized(stateLock) {
+                projectionCallback = cb
+                projectionCallbackOwner = proj
+            }
+
             encoder = MediaCodec.createEncoderByType("video/avc")
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             inputSurface = encoder.createInputSurface()
@@ -806,9 +840,16 @@ object ScreenCameraStreamer {
             encoderVd = proj.createVirtualDisplay(
                 "LinkToMacRemote", targetW, targetH, 320,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                inputSurface, null, null
+                inputSurface, null, encHandler
             ) ?: throw IllegalStateException("Virtual display unavailable")
+            synchronized(stateLock) {
+                remoteEncoder = encoder
+                remoteEncoderVd = encoderVd
+                remoteInputSurface = inputSurface
+            }
         } catch (e: Exception) {
+            encCallback?.let { try { proj.unregisterCallback(it) } catch (_: Exception) {} }
+            try { encHt.quitSafely() } catch (_: Exception) {}
             try { encoder?.stop() } catch (_: Exception) {}
             try { encoder?.release() } catch (_: Exception) {}
             try { inputSurface?.release() } catch (_: Exception) {}
@@ -830,6 +871,19 @@ object ScreenCameraStreamer {
             try {
                 while (remoteClientActive && streamGeneration == myGen && !Thread.interrupted()) {
                     val outBufIndex = activeEncoder.dequeueOutputBuffer(bufferInfo, 10_000)
+                    if (outBufIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        val fmt = activeEncoder.outputFormat
+                        val csd0 = fmt.getByteBuffer("csd-0")?.duplicate()
+                        val csd1 = fmt.getByteBuffer("csd-1")?.duplicate()
+                        val b0 = csd0?.let { b -> ByteArray(b.remaining()).also { b.get(it) } } ?: ByteArray(0)
+                        val b1 = csd1?.let { b -> ByteArray(b.remaining()).also { b.get(it) } } ?: ByteArray(0)
+                        if (b0.isNotEmpty() || b1.isNotEmpty()) {
+                            val combined = b0 + b1
+                            cachedCodecConfig = combined
+                            writeLengthPrefixed(out, headerBuf, headerArr, combined)
+                        }
+                        continue
+                    }
                     if (outBufIndex < 0) {
                         continue
                     }
@@ -874,6 +928,13 @@ object ScreenCameraStreamer {
                 try { activeEncoder.release() } catch (_: Exception) {}
                 try { encoderVd.release() } catch (_: Exception) {}
                 try { activeInputSurface.release() } catch (_: Exception) {}
+                try { encCallback?.let { proj.unregisterCallback(it) } } catch (_: Exception) {}
+                try { encHt.quitSafely() } catch (_: Exception) {}
+                synchronized(stateLock) {
+                    if (remoteEncoder === activeEncoder) remoteEncoder = null
+                    if (remoteEncoderVd === encoderVd) remoteEncoderVd = null
+                    if (remoteInputSurface === activeInputSurface) remoteInputSurface = null
+                }
                 if (streamGeneration == myGen) {
                     remoteClientActive = false
                     if (activeStreamMode == "MIRROR") {
@@ -910,39 +971,57 @@ object ScreenCameraStreamer {
     /**
      * Terminates all ongoing screen/camera streams and closes remote client connections.
      */
-    fun stopAllStreams() {
-        streamGeneration++
-        activeStreamMode = "NONE"
-        streamJob?.cancel()
-        streamJob = null
-
-        remoteClientActive = false
-        try { remoteClientSocket?.close() } catch (_: Exception) {}
-        remoteClientSocket = null
-        remoteClientOutput = null
-        remoteClientThread?.cancel()
-        remoteClientThread = null
-
-        try {
-            projectionCallback?.let { cb -> projectionCallbackOwner?.unregisterCallback(cb) }
-        } catch (_: Exception) {}
-        projectionCallback = null
-        projectionCallbackOwner = null
-
-        try { virtualDisplay?.release() } catch (_: Exception) {}
-        virtualDisplay = null
-
-        try { cameraCaptureSession?.close() } catch (_: Exception) {}
-        cameraCaptureSession = null
-
-        try { cameraDevice?.close() } catch (_: Exception) {}
-        cameraDevice = null
-
-        try { imageReader?.close() } catch (_: Exception) {}
-        imageReader = null
-
-        try { workerThread?.quitSafely() } catch (_: Exception) {}
-        workerThread = null
+    fun stopAllStreams(releaseProjection: Boolean = false) {
+        val cb: MediaProjection.Callback?
+        val owner: MediaProjection?
+        val vd: VirtualDisplay?
+        val rVd: VirtualDisplay?
+        val rEnc: MediaCodec?
+        val rSurf: Surface?
+        val camSession: CameraCaptureSession?
+        val camDev: CameraDevice?
+        val reader: ImageReader?
+        val ht: HandlerThread?
+        val sock: java.net.Socket?
+        val job: Job?
+        val rJob: Job?
+        synchronized(stateLock) {
+            streamGeneration++
+            activeStreamMode = "NONE"
+            job = streamJob; streamJob = null
+            remoteClientActive = false
+            sock = remoteClientSocket; remoteClientSocket = null; remoteClientOutput = null
+            rJob = remoteClientThread; remoteClientThread = null
+            cb = projectionCallback; projectionCallback = null
+            owner = projectionCallbackOwner; projectionCallbackOwner = null
+            vd = virtualDisplay; virtualDisplay = null
+            rVd = remoteEncoderVd; remoteEncoderVd = null
+            rEnc = remoteEncoder; remoteEncoder = null
+            rSurf = remoteInputSurface; remoteInputSurface = null
+            camSession = cameraCaptureSession; cameraCaptureSession = null
+            camDev = cameraDevice; cameraDevice = null
+            reader = imageReader; imageReader = null
+            ht = workerThread; workerThread = null
+        }
+        job?.cancel()
+        try { sock?.close() } catch (_: Exception) {}
+        rJob?.cancel()
+        try { cb?.let { owner?.unregisterCallback(it) } } catch (_: Exception) {}
+        try { vd?.release() } catch (_: Exception) {}
+        try { rVd?.release() } catch (_: Exception) {}
+        try { rEnc?.stop() } catch (_: Exception) {}
+        try { rEnc?.release() } catch (_: Exception) {}
+        try { rSurf?.release() } catch (_: Exception) {}
+        try { camSession?.close() } catch (_: Exception) {}
+        try { camDev?.close() } catch (_: Exception) {}
+        try { reader?.close() } catch (_: Exception) {}
+        try { ht?.quitSafely() } catch (_: Exception) {}
+        if (releaseProjection) {
+            val proj = activeMediaProjection
+            activeMediaProjection = null
+            try { proj?.stop() } catch (_: Exception) {}
+        }
+        LinkConnectionService.instance?.downgradeForegroundTypes()
     }
 
     /**
@@ -973,45 +1052,39 @@ object ScreenCameraStreamer {
                 yBuffer.position(0)
                 yBuffer.get(nv21, 0, width * height)
                 pos = width * height
-            } else {
+            } else if (yPlane.pixelStride == 1) {
                 val yRow = ByteArray(width)
                 for (row in 0 until height) {
                     yBuffer.position(row * yPlane.rowStride)
-                    yBuffer.get(yRow, 0, width)
-                    System.arraycopy(yRow, 0, nv21, pos, width)
+                    val n = minOf(width, yBuffer.remaining())
+                    yBuffer.get(yRow, 0, n)
+                    System.arraycopy(yRow, 0, nv21, pos, n)
                     pos += width
+                }
+            } else {
+                for (row in 0 until height) {
+                    val rowStart = row * yPlane.rowStride
+                    for (col in 0 until width) {
+                        val idx = rowStart + col * yPlane.pixelStride
+                        nv21[pos++] = if (idx < yBuffer.limit()) yBuffer.get(idx) else 0
+                    }
                 }
             }
 
-            // Chroma: 4:2:0, NV21 wants interleaved V,U pairs.
+            // Chroma: 4:2:0, NV21 wants interleaved V,U pairs (always interleave V then U explicitly
+            // so NV12/NV21/planar layouts all produce accurate color and never underflow).
             val chromaWidth = width / 2
             val chromaHeight = height / 2
-            val chromaRowBytes = chromaWidth * 2
-            val chromaRow = ByteArray(chromaRowBytes)
-            if (vPlane.pixelStride == 2 && uPlane.pixelStride == 2) {
-                // Semi-planar: the V plane buffer already holds V,U,V,U...
-                for (row in 0 until chromaHeight) {
-                    vBuffer.position(row * vPlane.rowStride)
-                    // Some allocators size the last row short — zero-pad the
-                    // tail instead of underflowing the buffer.
-                    val n = minOf(chromaRowBytes, vBuffer.remaining())
-                    vBuffer.get(chromaRow, 0, n)
-                    System.arraycopy(chromaRow, 0, nv21, pos, n)
-                    if (n < chromaRowBytes) {
-                        java.util.Arrays.fill(nv21, pos + n, pos + chromaRowBytes, 0.toByte())
-                    }
-                    pos += chromaRowBytes
-                }
-            } else {
-                // Planar: interleave V and U per pixel (absolute gets, so the
-                // differing U/V row strides and pixel strides are both safe).
-                for (row in 0 until chromaHeight) {
-                    val vRowStart = row * vPlane.rowStride
-                    val uRowStart = row * uPlane.rowStride
-                    for (col in 0 until chromaWidth) {
-                        nv21[pos++] = vBuffer.get(vRowStart + col * vPlane.pixelStride)
-                        nv21[pos++] = uBuffer.get(uRowStart + col * uPlane.pixelStride)
-                    }
+            val vLimit = vBuffer.limit()
+            val uLimit = uBuffer.limit()
+            for (row in 0 until chromaHeight) {
+                val vRowStart = row * vPlane.rowStride
+                val uRowStart = row * uPlane.rowStride
+                for (col in 0 until chromaWidth) {
+                    val vIdx = vRowStart + col * vPlane.pixelStride
+                    val uIdx = uRowStart + col * uPlane.pixelStride
+                    nv21[pos++] = if (vIdx < vLimit) vBuffer.get(vIdx) else 128.toByte()
+                    nv21[pos++] = if (uIdx < uLimit) uBuffer.get(uIdx) else 128.toByte()
                 }
             }
 

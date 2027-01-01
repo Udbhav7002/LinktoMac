@@ -173,15 +173,18 @@ final class ADBBridge: ObservableObject {
                     if !wasConnected {
                         ADBBridge.shared.unlockBackgroundClipboardViaADB()
                     }
-                    if finalW > 0 && finalH > 0
+                    if !isWirelessTarget
+                        && finalW > 0 && finalH > 0
                         && (ADBBridge.shared.deviceScreenWidth != finalW
                             || ADBBridge.shared.deviceScreenHeight != finalH) {
                         ADBBridge.shared.deviceScreenWidth = finalW
                         ADBBridge.shared.deviceScreenHeight = finalH
-                        ConnectionManager.shared.androidScreenWidth = Double(finalW)
-                        ConnectionManager.shared.androidScreenHeight = Double(finalH)
-                        ConnectionManager.shared.deviceScreenWidth = finalW
-                        ConnectionManager.shared.deviceScreenHeight = finalH
+                        if ConnectionManager.shared.connectionTransport == "USB" {
+                            ConnectionManager.shared.androidScreenWidth = Double(finalW)
+                            ConnectionManager.shared.androidScreenHeight = Double(finalH)
+                            ConnectionManager.shared.deviceScreenWidth = finalW
+                            ConnectionManager.shared.deviceScreenHeight = finalH
+                        }
                     }
                     if !isWirelessTarget
                         && ConnectionManager.shared.isConnected
@@ -296,8 +299,8 @@ final class ADBBridge: ObservableObject {
         let target = wirelessSerial.isEmpty
             ? wirelessDebugAddress.trimmingCharacters(in: .whitespacesAndNewlines)
             : wirelessSerial
-        guard !target.isEmpty else {
-            adbLastResult = "No wireless debugging device connected."
+        guard !target.isEmpty, Self.isValidHostPort(target) else {
+            adbLastResult = "No valid wireless debugging device connected."
             return
         }
         guard let adbPath = findBinary("adb") else {
@@ -396,19 +399,56 @@ final class ADBBridge: ObservableObject {
         runCommandWithStatus(executable, args: args).output
     }
 
-    nonisolated private static func runCommandWithStatus(_ executable: String, args: [String]) -> (status: Int32, output: String) {
+    nonisolated private static func runCommandWithStatus(_ executable: String, args: [String], timeoutSeconds: Double = 8.0) -> (status: Int32, output: String) {
         let process = Process()
         let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = args
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = pipe
         process.standardError = pipe
+        let sema = DispatchSemaphore(value: 0)
+        var collected = Data()
+        let dataLock = NSLock()
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            dataLock.lock()
+            if collected.count < 262_144 {
+                collected.append(chunk)
+            }
+            dataLock.unlock()
+        }
+        process.terminationHandler = { _ in
+            sema.signal()
+        }
         do {
             try process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+            let waitResult = sema.wait(timeout: .now() + timeoutSeconds)
+            pipe.fileHandleForReading.readabilityHandler = nil
+            if waitResult == .timedOut {
+                if process.isRunning {
+                    process.terminate()
+                    kill(process.processIdentifier, SIGKILL)
+                }
+                try? pipe.fileHandleForReading.close()
+                return (-1, "")
+            }
+            let remaining = pipe.fileHandleForReading.readDataToEndOfFile()
+            try? pipe.fileHandleForReading.close()
+            dataLock.lock()
+            if collected.count < 262_144 && !remaining.isEmpty {
+                collected.append(remaining)
+            }
+            let finalData = collected
+            dataLock.unlock()
+            return (process.terminationStatus, String(decoding: finalData, as: UTF8.self))
         } catch {
+            pipe.fileHandleForReading.readabilityHandler = nil
+            try? pipe.fileHandleForReading.close()
             return (-1, "")
         }
     }

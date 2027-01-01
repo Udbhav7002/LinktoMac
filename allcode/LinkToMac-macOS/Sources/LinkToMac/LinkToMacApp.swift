@@ -276,9 +276,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if window.firstResponder is RemoteScreenInteractiveView {
             return event
         }
-        let mods = event.modifierFlags
-            .intersection(.deviceIndependentFlagsMask)
-            .subtracting([.function, .numericPad, .shift])
+        let rawMods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let mods = rawMods.subtracting([.function, .numericPad, .shift])
         if mods.contains(.command) || mods.contains(.control) || mods.contains(.option) {
             return event
         }
@@ -287,7 +286,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case 116: return scroll(window, .pageUp, event)
         case 119: return scroll(window, .end, event)
         case 115: return scroll(window, .home, event)
-        case 49: return scroll(window, mods.contains(.shift) ? .pageUp : .pageDown, event)
+        case 49:
+            // Preserve Space activation for focused buttons/controls.
+            if window.firstResponder is NSControl { return event }
+            return scroll(window, rawMods.contains(.shift) ? .pageUp : .pageDown, event)
         default: return event
         }
     }

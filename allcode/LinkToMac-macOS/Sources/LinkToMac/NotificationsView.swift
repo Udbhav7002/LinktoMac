@@ -209,12 +209,7 @@ struct NotificationsWorkspaceView: View {
     }
 
     private func mute(_ packageName: String) {
-        conn.mutedApps.insert(packageName)
-        let removedIds = conn.notifications
-            .filter { $0.packageName == packageName }
-            .map(\.id)
-        conn.notifications.removeAll { $0.packageName == packageName }
-        NotificationCenterBridge.shared.removeDelivered(ids: removedIds)
+        conn.muteApp(packageName)
     }
 
     private func reply(to id: String) {

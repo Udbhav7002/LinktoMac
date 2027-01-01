@@ -118,8 +118,18 @@ object AppControlBridge {
         val appLabel = getAppLabel(pm, pkg)
 
         return try {
-            context.startActivity(launchIntent)
-            true to "Launched $appLabel"
+            // On Android 10–16, startActivity from a background Service is silently dropped by BAL
+            // without throwing an exception; post the high-priority notification directly instead.
+            if (context !is android.app.Activity) {
+                if (postLaunchFallbackNotification(context, pkg, appLabel, launchIntent)) {
+                    false to "Tap the notification on your phone to open $appLabel"
+                } else {
+                    false to "Could not launch $appLabel"
+                }
+            } else {
+                context.startActivity(launchIntent)
+                true to "Launched $appLabel"
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Background launch failed for $pkg — posting fallback notification: ${e.message}")
             if (postLaunchFallbackNotification(context, pkg, appLabel, launchIntent)) {
@@ -150,10 +160,9 @@ object AppControlBridge {
                 nm.createNotificationChannel(channel)
             }
 
-            val notifId = APP_LAUNCH_NOTIF_BASE + (packageName.hashCode() and 0x0FFF)
             val pendingIntent = PendingIntent.getActivity(
                 context,
-                notifId,
+                packageName.hashCode(),
                 launchIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
@@ -165,7 +174,7 @@ object AppControlBridge {
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
                 .build()
-            nm.notify(notifId, notification)
+            nm.notify(packageName, APP_LAUNCH_NOTIF_BASE, notification)
             true
         } catch (e: Exception) {
             Log.w(TAG, "Fallback launch notification failed for $packageName: ${e.message}")
@@ -209,7 +218,9 @@ object AppControlBridge {
             Log.w(TAG, "Icon encode failed for $pkg: ${e.message}")
             ""
         }
-        iconCache.put(pkg, encoded)
+        if (encoded.isNotEmpty()) {
+            iconCache.put(pkg, encoded)
+        }
         return encoded.ifEmpty { null }
     }
 }

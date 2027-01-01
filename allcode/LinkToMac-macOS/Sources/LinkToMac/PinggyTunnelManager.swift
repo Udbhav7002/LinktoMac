@@ -58,7 +58,7 @@ public final class PinggyTunnelManager: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.stopTunnel()
             }
         }
@@ -68,10 +68,8 @@ public final class PinggyTunnelManager: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self = self else { return }
-                // stopTunnelInternal clears isRunning/isConnecting, so remember
-                // the pre-sleep state to decide whether to restore on wake.
                 self.shouldRestartOnWake = self.isRunning || self.isConnecting
                 self.stopTunnelInternal()
             }
@@ -99,7 +97,11 @@ public final class PinggyTunnelManager: ObservableObject {
         connectToCurrentTarget()
     }
 
+    private var restartWorkItem: DispatchWorkItem?
+
     public func stopTunnel() {
+        restartWorkItem?.cancel()
+        restartWorkItem = nil
         retryTimer?.invalidate()
         retryTimer = nil
         watchdogTimer?.invalidate()
@@ -120,9 +122,11 @@ public final class PinggyTunnelManager: ObservableObject {
 
     public func restartTunnel() {
         stopTunnel()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        let item = DispatchWorkItem { [weak self] in
             self?.startTunnel()
         }
+        restartWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: item)
     }
 
     // MARK: - Process Execution & Target Fallback
@@ -141,7 +145,11 @@ public final class PinggyTunnelManager: ObservableObject {
         ensureIdentityKey()
         let keyPath = resolvedKeyPath()
         let configDirectory = NSHomeDirectory() + "/.linktomac"
-        try? FileManager.default.createDirectory(atPath: configDirectory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            atPath: configDirectory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
         let knownHostsPath = configDirectory + "/known_hosts"
 
         let proc = Process()
@@ -158,7 +166,7 @@ public final class PinggyTunnelManager: ObservableObject {
             // changed relay host key on every later connection.
             "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=accept-new",
-            "-o", "UserKnownHostsFile=\(knownHostsPath)",
+            "-o", "UserKnownHostsFile=\"\(knownHostsPath)\"",
             "-o", "ServerAliveInterval=15",
             "-o", "ServerAliveCountMax=3",
             "-o", "ExitOnForwardFailure=yes",
@@ -184,11 +192,10 @@ public final class PinggyTunnelManager: ObservableObject {
                 handle.readabilityHandler = nil
                 return
             }
-            if let chunk = String(data: data, encoding: .utf8) {
-                Task { @MainActor in
-                    guard let self = self, handle === self.stdoutPipe?.fileHandleForReading else { return }
-                    self.handleIncomingOutput(chunk)
-                }
+            let chunk = String(decoding: data, as: UTF8.self)
+            Task { @MainActor in
+                guard let self = self, handle === self.stdoutPipe?.fileHandleForReading else { return }
+                self.handleIncomingOutput(chunk)
             }
         }
 
@@ -223,10 +230,10 @@ public final class PinggyTunnelManager: ObservableObject {
     }
 
     private func handleIncomingOutput(_ chunk: String) {
+        // Once an explicit tcp:// endpoint is locked for this ssh process,
+        // stop re-scanning subsequent output so rolling buffer eviction never overwrites it.
+        if isRunning, publicHost != nil, publicPort != nil { return }
         lineBuffer.append(chunk)
-        // ssh output arrives in arbitrarily split reads; the endpoint URL can
-        // straddle a chunk boundary, so always parse the accumulated buffer
-        // (kept bounded) rather than the individual chunk.
         if lineBuffer.count > 16 * 1024 {
             lineBuffer = String(lineBuffer.suffix(16 * 1024))
         }
@@ -267,7 +274,10 @@ public final class PinggyTunnelManager: ObservableObject {
     }
 
     private func stopTunnelInternal() {
+        let wasActive = isRunning || publicHost != nil
         stdoutPipe?.fileHandleForReading.readabilityHandler = nil
+        try? stdoutPipe?.fileHandleForReading.close()
+        try? stdinPipe?.fileHandleForWriting.close()
         if let proc = process, proc.isRunning {
             proc.terminate()
             let pid = proc.processIdentifier
@@ -281,14 +291,13 @@ public final class PinggyTunnelManager: ObservableObject {
         stdoutPipe = nil
         stdinPipe = nil
         lineBuffer = ""
-        // Clear the connecting flag too: otherwise a user-initiated stop during
-        // connection is treated as a target failure and handleProcessExited
-        // respawns ssh against the next target after the user cancelled.
         isRunning = false
         isConnecting = false
         publicHost = nil
         publicPort = nil
-        onEndpointChanged?(nil, nil, false)
+        if wasActive {
+            onEndpointChanged?(nil, nil, false)
+        }
     }
 
     private func scheduleRetry(seconds: Double = 10.0) {
@@ -301,16 +310,11 @@ public final class PinggyTunnelManager: ObservableObject {
     }
 
     // MARK: - Identity Key Provisioning (Eliminates Password Prompt)
+    // Use ONLY the dedicated LinkToMac identity key — never send the user's personal ~/.ssh keys to a third-party relay.
     private func resolvedKeyPath() -> String? {
         let fm = FileManager.default
-        let home = NSHomeDirectory()
-        let candidates = [
-            "\(home)/.linktomac/id_ed25519",
-            "\(home)/.ssh/id_ed25519",
-            "\(home)/.ssh/id_rsa",
-            "\(home)/.ssh/spawn_ed25519"
-        ]
-        return candidates.first { fm.fileExists(atPath: $0) }
+        let dedicated = "\(NSHomeDirectory())/.linktomac/id_ed25519"
+        return fm.fileExists(atPath: dedicated) ? dedicated : nil
     }
 
     private func ensureIdentityKey() {
@@ -320,12 +324,14 @@ public final class PinggyTunnelManager: ObservableObject {
         let keyPath = "\(dir)/id_ed25519"
         let fm = FileManager.default
 
-        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: nil)
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
         proc.arguments = ["-t", "ed25519", "-N", "", "-f", keyPath, "-q"]
         try? proc.run()
         proc.waitUntilExit()
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyPath)
     }
 
     // MARK: - VT100/ANSI Code Stripping & URL Parsing
@@ -369,7 +375,10 @@ public final class PinggyTunnelManager: ObservableObject {
         let match = eligible.first { m in
             guard let r = Range(m.range, in: cleaned) else { return false }
             return cleaned[r].hasPrefix("tcp://")
-        } ?? eligible.first
+        } ?? eligible.first { m in
+            guard let hostRange = Range(m.range(at: 1), in: cleaned) else { return false }
+            return cleaned[hostRange].lowercased().contains("pinggy")
+        }
         if let match = match {
             guard let hostRange = Range(match.range(at: 1), in: cleaned),
                   let portRange = Range(match.range(at: 2), in: cleaned),

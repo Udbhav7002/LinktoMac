@@ -106,28 +106,33 @@ class LinkConnectionService : Service() {
             }
         }
 
-        var instance: LinkConnectionService? = null
-        var isConnectedState: Boolean = false
-        var statusMessage: String = StatusCatalog.S.DISCONNECTED
-        var discoveredMacHost: String = ""
-        var discoveredMacPort: Int = 54921
-        var discoveredMacName: String = ""
+        @Volatile var instance: LinkConnectionService? = null
+        @Volatile var isConnectedState: Boolean = false
+        @Volatile var statusMessage: String = StatusCatalog.S.DISCONNECTED
+        @Volatile var discoveredMacHost: String = ""
+        @Volatile var discoveredMacPort: Int = 54921
+        @Volatile var discoveredMacName: String = ""
         // Transport of the active session (avoids an async-prefs read race
         // when the Mac's HELLO flips knock status to connected).
-        var activeTransport: String = "Wi-Fi"
+        @Volatile var activeTransport: String = "Wi-Fi"
         // Bonjour serviceName ("LinkToMac-<Mac name>") → (host, port). Lets
         // reconnects resolve the PAIRED Mac by name so a DHCP IP change never
         // breaks a previously working setup.
         val discoveredMacs: MutableMap<String, Pair<String, Int>> = linkedMapOf()
-        var connectedMacName: String = ""
+        @Volatile var connectedMacName: String = ""
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    // One FIFO writer for control/video frames. Per-frame coroutine launches
-    // used to reorder HELLO/sync packets and allocate a job for every frame.
-    private val writeExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "LinkToMacWriter").apply { isDaemon = true }
-    }
+    // Dedicated socket write lock so blocking network writes never block NSD callbacks or onDestroy().
+    private val writeLock = Any()
+    private val resolveLock = Any()
+    // Bounded FIFO writer: drops queued frames when saturated instead of OOMing on slow links.
+    private val writeExecutor = java.util.concurrent.ThreadPoolExecutor(
+        1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue(64),
+        { runnable -> Thread(runnable, "LinkToMacWriter").apply { isDaemon = true } },
+        java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy()
+    )
 
     @Volatile private var isMacAuthenticated = false
     @Volatile private var isConnecting = false
@@ -160,7 +165,7 @@ class LinkConnectionService : Service() {
     // only tear down the socket it belongs to — a newer connectToMac may have
     // already replaced it (this race used to kill fresh connections and cause
     // disconnect/reconnect flapping).
-    @Volatile private var connectionGeneration: Long = 0
+    private val connectionGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
     // NSD resolve serialization: Android's NSD daemon throws
     // FAILURE_ALREADY_ACTIVE when resolveService() is called while another
@@ -179,7 +184,10 @@ class LinkConnectionService : Service() {
         super.onCreate()
         instance = this
         acquireKeepAwakeLocks()
-        startForegroundNotification(StatusCatalog.S.NOTIF_READY)
+        if (!startForegroundNotification(StatusCatalog.S.NOTIF_READY)) {
+            stopSelf()
+            return
+        }
         startMdnsDiscovery()
         startUsbAutoConnectMonitor()
         registerNetworkWatcher()
@@ -241,19 +249,19 @@ class LinkConnectionService : Service() {
         userRequestedDisconnect = false
         usbRetryNotBeforeMs = 0L
         isConnecting = true
-        val attemptGen = ++connectionGeneration
+        val attemptGen = connectionGeneration.incrementAndGet()
         reconnectJob?.cancel()
         startUsbAutoConnectMonitor()
         serviceScope.launch {
-            if (attemptGen != connectionGeneration || userRequestedDisconnect) {
-                if (attemptGen == connectionGeneration) isConnecting = false
+            if (attemptGen != connectionGeneration.get() || userRequestedDisconnect) {
+                if (attemptGen == connectionGeneration.get()) isConnecting = false
                 return@launch
             }
             try {
                 val transport = ReconnectPlanner.transportFor(host, mode == "remote")
                 establishSession(host, port, token, transport, expectedGeneration = attemptGen)
             } catch (e: Exception) {
-                if (attemptGen != connectionGeneration) return@launch
+                if (attemptGen != connectionGeneration.get()) return@launch
                 isConnecting = false
                 isConnectedState = false
                 // Never leak raw exception text (IPs, ports, ECONNREFUSED) into
@@ -305,8 +313,8 @@ class LinkConnectionService : Service() {
         existingSocket: Socket? = null,
         expectedGeneration: Long? = null
     ) {
-        val gen = expectedGeneration ?: ++connectionGeneration
-        if (gen != connectionGeneration) {
+        val gen = expectedGeneration ?: connectionGeneration.incrementAndGet()
+        if (gen != connectionGeneration.get()) {
             try { existingSocket?.close() } catch (_: Exception) {}
             return
         }
@@ -327,10 +335,10 @@ class LinkConnectionService : Service() {
                 connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
             }
         } catch (e: Exception) {
-            if (gen == connectionGeneration) isConnecting = false
+            if (gen == connectionGeneration.get()) isConnecting = false
             throw e
         }
-        if (gen != connectionGeneration) {
+        if (gen != connectionGeneration.get()) {
             try { s.close() } catch (_: Exception) {}
             return
         }
@@ -344,10 +352,10 @@ class LinkConnectionService : Service() {
         // keep the status honest instead of claiming "Connected".
         if (token.isEmpty()) {
             statusMessage = StatusCatalog.S.WAITING_APPROVAL
-            startForegroundNotification(StatusCatalog.S.NOTIF_WAITING_APPROVAL)
+            updateNotification(StatusCatalog.S.NOTIF_WAITING_APPROVAL)
         } else {
             statusMessage = StatusCatalog.connectedFor(transport)
-            startForegroundNotification(StatusCatalog.connectedNotifFor(transport))
+            updateNotification(StatusCatalog.connectedNotifFor(transport))
         }
 
         // Record candidate endpoint in memory ONLY; persist to SharedPreferences
@@ -370,12 +378,12 @@ class LinkConnectionService : Service() {
     fun disconnect() {
         userRequestedDisconnect = true
         reconnectJob?.cancel()
-        connectionGeneration++
+        connectionGeneration.incrementAndGet()
         isConnecting = false
         clearPendingAuthActions()
         closeSocketInternal()
         statusMessage = StatusCatalog.S.DISCONNECTED
-        startForegroundNotification(StatusCatalog.S.NOTIF_DISCONNECTED)
+        updateNotification(StatusCatalog.S.NOTIF_DISCONNECTED)
         activeRingtone?.stop()
         activeRingtone = null
         // A user disconnect must also stop camera/mic streams — otherwise they
@@ -387,6 +395,7 @@ class LinkConnectionService : Service() {
     // successful connection so the Mac is always up to date without manual taps.
     private fun runAutoSync() {
         ClipboardManagerBridge.sendCurrentClipboardToMac(this)
+        if (!BuildConfig.ENABLE_RESTRICTED_SMS_CALL_LOG) return
         serviceScope.launch {
             try {
                 SmsContactsCallBridge.syncSmsAndContactsToMac(this@LinkConnectionService)
@@ -406,10 +415,14 @@ class LinkConnectionService : Service() {
     fun sendRawFrame(frameBytes: ByteArray, allowUnauthenticated: Boolean = false) {
         if (!allowUnauthenticated && !isMacAuthenticated) return
         val expectedSocket = socket ?: return
-        val gen = connectionGeneration
+        val gen = connectionGeneration.get()
         if (writeExecutor.isShutdown) return
-        writeExecutor.execute {
-            writeFrameNow(frameBytes, expectedSocket, gen)
+        try {
+            writeExecutor.execute {
+                writeFrameNow(frameBytes, expectedSocket, gen)
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // Service shutting down concurrently; ignore.
         }
     }
 
@@ -417,15 +430,15 @@ class LinkConnectionService : Service() {
     fun sendRawFrameBlocking(frameBytes: ByteArray) {
         if (!isMacAuthenticated) return
         val expectedSocket = socket ?: return
-        writeFrameNow(frameBytes, expectedSocket, connectionGeneration)
+        writeFrameNow(frameBytes, expectedSocket, connectionGeneration.get())
     }
 
     private fun writeFrameNow(frameBytes: ByteArray, expectedSocket: Socket, gen: Long) {
         try {
-            synchronized(this@LinkConnectionService) {
+            synchronized(writeLock) {
                 // A queued frame from an old session must never leak into its
                 // replacement. Complete frames share one lock, so no interleave.
-                if (gen != connectionGeneration || socket !== expectedSocket) return
+                if (gen != connectionGeneration.get() || socket !== expectedSocket) return
                 outputStream?.write(frameBytes)
                 outputStream?.flush()
             }
@@ -438,18 +451,25 @@ class LinkConnectionService : Service() {
     private fun markMacAuthenticated(macName: String, pairToken: String) {
         if (pairToken.isEmpty() || isMacAuthenticated) return
         sessionToken = pairToken
-        connectedMacName = macName.ifBlank { "Mac" }
+        val trimmedName = macName.trim()
+        connectedMacName = trimmedName.ifBlank { "Mac" }
         usbRetryNotBeforeMs = 0L
         val prefsEditor = getSharedPreferences("linktomac", MODE_PRIVATE).edit()
             .putString("lastToken", pairToken)
-            .putString("lastMacName", connectedMacName)
+        // Only persist a real Mac name so generic fallback "Mac" never matches every LAN host.
+        if (trimmedName.isNotEmpty() && !trimmedName.equals("Mac", ignoreCase = true)) {
+            prefsEditor.putString("lastMacName", trimmedName)
+        }
         if (pendingConnectHost.isNotBlank()) {
             prefsEditor
                 .putString("lastHost", pendingConnectHost)
                 .putInt("lastPort", pendingConnectPort)
                 .putString("lastTransport", pendingConnectTransport.ifBlank { activeTransport })
                 .putString("lastMode", if (pendingConnectTransport == StatusCatalog.TRANSPORT_INTERNET) "remote" else "local")
-            if (!ReconnectPlanner.isLoopback(pendingConnectHost)) {
+            if (pendingConnectTransport != StatusCatalog.TRANSPORT_INTERNET &&
+                !ReconnectPlanner.isLoopback(pendingConnectHost) &&
+                ReconnectPlanner.isLocalLanHost(pendingConnectHost)
+            ) {
                 prefsEditor.putString("lastWifiHost", pendingConnectHost)
             }
         }
@@ -459,7 +479,7 @@ class LinkConnectionService : Service() {
             drainPendingAuthActionsLocked()
         }
         statusMessage = StatusCatalog.connectedFor(activeTransport)
-        startForegroundNotification(StatusCatalog.connectedNotifFor(activeTransport))
+        updateNotification(StatusCatalog.connectedNotifFor(activeTransport))
         runAutoSync()
         serviceScope.launch {
             LinkNotificationService.syncActiveNotifications()
@@ -530,9 +550,9 @@ class LinkConnectionService : Service() {
 
     private fun startStatusHeartbeat(transport: String, gen: Long) {
         serviceScope.launch {
-            while (isActive && isConnectedState && gen == connectionGeneration) {
+            while (isActive && isConnectedState && gen == connectionGeneration.get()) {
                 delay(HEARTBEAT_INTERVAL_MS)
-                if (!isConnectedState || gen != connectionGeneration) break
+                if (!isConnectedState || gen != connectionGeneration.get()) break
                 sendRawFrame(
                     WireProtocol.packJson(type = "STATUS_UPDATE", payloadMap = statusPayload(transport))
                 )
@@ -542,7 +562,7 @@ class LinkConnectionService : Service() {
 
     private fun readLoop(input: DataInputStream, gen: Long) {
         try {
-            while (isConnectedState && gen == connectionGeneration) {
+            while (isConnectedState && gen == connectionGeneration.get()) {
                 val length = input.readInt()
                 val type = input.readByte()
                 // A corrupted length word desynchronizes the stream permanently
@@ -550,7 +570,11 @@ class LinkConnectionService : Service() {
                 if (length <= 0 || length > MAX_FRAME_PAYLOAD_BYTES) {
                     throw IOException("Frame length $length out of bounds (max $MAX_FRAME_PAYLOAD_BYTES)")
                 }
-                val payload = ByteArray(length)
+                val payload = try {
+                    ByteArray(length)
+                } catch (_: OutOfMemoryError) {
+                    throw IOException("Out of memory allocating frame of $length bytes")
+                }
                 input.readFully(payload)
 
                 when (type) {
@@ -568,7 +592,7 @@ class LinkConnectionService : Service() {
         }
         // Tear down only if this is STILL the active connection — a newer
         // connectToMac may already have replaced this dying session.
-        if (gen == connectionGeneration) {
+        if (gen == connectionGeneration.get()) {
             closeSocket()
         }
     }
@@ -603,10 +627,10 @@ class LinkConnectionService : Service() {
                         usbRetryNotBeforeMs = SystemClock.elapsedRealtime() + 300_000L
                     }
                     val msg = when (reason) {
-                        "account_mismatch" -> "Sign in with the same Google account on your Mac and phone to pair."
-                        "not_ready" -> "Finish signing in on your Mac first, then tap Pair."
-                        "cooldown" -> "Pairing was recently declined on your Mac. Try again in a few minutes."
-                        else -> "Pairing request was declined on your Mac."
+                        "account_mismatch" -> StatusCatalog.S.PAIR_ACCOUNT_MISMATCH
+                        "not_ready" -> StatusCatalog.S.PAIR_MAC_NOT_READY
+                        "cooldown" -> StatusCatalog.S.PAIR_COOLDOWN
+                        else -> StatusCatalog.S.PAIR_DECLINED
                     }
                     closeSocket(overrideStatus = msg)
                 }
@@ -615,14 +639,14 @@ class LinkConnectionService : Service() {
                     val pairToken = payload.optString("pairToken", "")
                     val macUid = payload.optString("accountUid", "")
                     val myUid = CloudSessionSync.get(this).currentUserUid() ?: ""
-                    if (myUid.isNotEmpty() && macUid.isNotEmpty() && macUid != myUid) {
-                        Log.w(TAG, "Mac accountUid mismatch — closing and suppressing reconnect")
+                    if (myUid.isNotEmpty() && macUid != myUid) {
+                        Log.w(TAG, "Mac accountUid missing/mismatch — closing and suppressing reconnect")
                         userRequestedDisconnect = true
                         if (activeTransport == "USB") {
                             usbRetryNotBeforeMs = SystemClock.elapsedRealtime() + 300_000L
                         }
                         closeSocket(
-                            overrideStatus = "This Mac is signed in to a different Google account."
+                            overrideStatus = StatusCatalog.S.HELLO_ACCOUNT_MISMATCH
                         )
                         return
                     }
@@ -635,7 +659,7 @@ class LinkConnectionService : Service() {
                                 usbRetryNotBeforeMs = SystemClock.elapsedRealtime() + USB_REJECT_COOLDOWN_MS
                             }
                             closeSocket(
-                                overrideStatus = "This Mac doesn't match the saved pairing. Pair it again with its QR code."
+                                overrideStatus = StatusCatalog.S.HELLO_TOKEN_MISMATCH
                             )
                         }
                         SessionAuthentication.HelloDecision.WAIT -> Unit
@@ -646,6 +670,14 @@ class LinkConnectionService : Service() {
                     // may adopt a token from PAIR_ACCEPTED.
                     val pairToken = payload.optString("pairToken", "")
                     val macName = payload.optString("macName", "Mac")
+                    val macUid = payload.optString("accountUid", "")
+                    val myUid = CloudSessionSync.get(this).currentUserUid() ?: ""
+                    if (myUid.isNotEmpty() && macUid.isNotEmpty() && macUid != myUid) {
+                        Log.w(TAG, "Ignoring PAIR_ACCEPTED from mismatched accountUid")
+                        userRequestedDisconnect = true
+                        closeSocket(overrideStatus = StatusCatalog.S.HELLO_ACCOUNT_MISMATCH)
+                        return
+                    }
                     if (SessionAuthentication.canAcceptPairApproval(sessionToken, pairToken, activeTransport == "USB")) {
                         markMacAuthenticated(macName, pairToken)
                         sendRawFrame(WireProtocol.packJson(
@@ -679,13 +711,19 @@ class LinkConnectionService : Service() {
                         .toSet()
                 }
                 "SMS_THREADS_REQ" -> {
-                    SmsContactsCallBridge.syncSmsAndContactsToMac(this)
+                    if (BuildConfig.ENABLE_RESTRICTED_SMS_CALL_LOG) {
+                        serviceScope.launch {
+                            SmsContactsCallBridge.syncSmsAndContactsToMac(this@LinkConnectionService)
+                        }
+                    }
                 }
                 "SMS_SEND" -> {
-                    val addr = payload.optString("address")
-                    val body = payload.optString("body")
-                    val msgId = payload.optString("msgId")
-                    SmsContactsCallBridge.sendSms(this, addr, body, msgId)
+                    if (BuildConfig.ENABLE_RESTRICTED_SMS_CALL_LOG) {
+                        val addr = payload.optString("address")
+                        val body = payload.optString("body")
+                        val msgId = payload.optString("msgId")
+                        SmsContactsCallBridge.sendSms(this, addr, body, msgId)
+                    }
                 }
                 "CALL_ACTION" -> {
                     val action = payload.optString("action")
@@ -746,7 +784,7 @@ class LinkConnectionService : Service() {
                     }
                 }
                 "OPEN_STORAGE_SETTINGS" -> {
-                    if (!FilePhotosBridge.openAllFilesAccessSettings(this)) {
+                    if (BuildConfig.ENABLE_ALL_FILES && !FilePhotosBridge.openAllFilesAccessSettings(this)) {
                         postStorageSettingsFallbackNotification()
                     }
                 }
@@ -818,6 +856,11 @@ class LinkConnectionService : Service() {
                             incomingFiles.remove(tid)?.let { previous ->
                                 try { previous.output.close() } catch (_: Exception) {}
                                 previous.file.delete()
+                            }
+                            if (incomingFiles.size >= 16) {
+                                try { fos.close() } catch (_: Exception) {}
+                                outFile.delete()
+                                throw IllegalStateException("Too many concurrent transfers")
                             }
                             incomingFiles[tid] = IncomingFileState(outFile, fos, expectedBytes)
                         }
@@ -924,11 +967,13 @@ class LinkConnectionService : Service() {
     private fun handleIncomingFileChunk(payload: ByteArray) {
         if (payload.size <= 36) return
         val tid = String(payload, 0, 36, Charsets.UTF_8).trim()
-        val entry = synchronized(incomingFiles) { incomingFiles[tid] } ?: return
+        val chunkLen = payload.size - 36
         try {
-            val chunkLen = payload.size - 36
-            entry.output.write(payload, 36, chunkLen)
-            synchronized(incomingFiles) { entry.receivedBytes += chunkLen.toLong() }
+            synchronized(incomingFiles) {
+                val entry = incomingFiles[tid] ?: return
+                entry.output.write(payload, 36, chunkLen)
+                entry.receivedBytes += chunkLen.toLong()
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Chunk write failed for $tid — aborting transfer: ${e.message}")
             synchronized(incomingFiles) { incomingFiles.remove(tid) }?.let { failed ->
@@ -1003,7 +1048,7 @@ class LinkConnectionService : Service() {
                     // fail with FAILURE_ALREADY_ACTIVE (dual-band routers emit
                     // the service on both radios). Later finds queue; the
                     // newest is resolved when the current one finishes.
-                    synchronized(this@LinkConnectionService) {
+                    synchronized(resolveLock) {
                         if (resolveInFlight) {
                             pendingResolve = service
                             return
@@ -1030,59 +1075,72 @@ class LinkConnectionService : Service() {
 
     /** Runs exactly one NSD resolve (see onServiceFound's serialization). */
     private fun resolveMacService(service: NsdServiceInfo) {
-        nsdManager?.resolveService(service, object : NsdManager.ResolveListener {
-            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                Log.w(TAG, "mDNS resolve failed (${serviceInfo.serviceName}): $errorCode")
-                finishResolve()
-            }
-            override fun onServiceResolved(resolved: NsdServiceInfo) {
-                val host = resolved.host?.hostAddress
-                if (host == null) {
+        val manager = nsdManager ?: run {
+            finishResolve()
+            return
+        }
+        try {
+            manager.resolveService(service, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    Log.w(TAG, "mDNS resolve failed (${serviceInfo.serviceName}): $errorCode")
                     finishResolve()
-                    return
                 }
-                val name = service.serviceName
-                discoveredMacHost = host
-                discoveredMacPort = resolved.port
-                discoveredMacName = name
-                synchronized(discoveredMacs) {
-                    discoveredMacs[name] = Pair(host, resolved.port)
-                }
-                // Auto-connect ONLY when in local mode, we hold a pairing
-                // token, and the advertised service matches our remembered Mac
-                // name — never hijack remote sessions or send a saved token to
-                // an unrelated Mac on the same LAN.
-                if (!isConnectedState && !isConnecting && !userRequestedDisconnect &&
-                    CloudSessionSync.get(this@LinkConnectionService).isSignedIn()
-                ) {
-                    val prefs = getSharedPreferences("linktomac", MODE_PRIVATE)
-                    val token = prefs.getString("lastToken", "") ?: ""
-                    val savedMode = prefs.getString("lastMode", "") ?: ""
-                    val savedMacName = prefs.getString("lastMacName", "") ?: ""
-                    if (savedMode != "remote" &&
-                        token.isNotEmpty() &&
-                        savedMacName.isNotBlank() &&
-                        name.contains(savedMacName, ignoreCase = true)
-                    ) {
-                        connectToMac(host, resolved.port, token)
+                override fun onServiceResolved(resolved: NsdServiceInfo) {
+                    val host = resolved.host?.hostAddress
+                    if (host == null) {
+                        finishResolve()
+                        return
                     }
+                    val name = service.serviceName
+                    discoveredMacHost = host
+                    discoveredMacPort = resolved.port
+                    discoveredMacName = name
+                    synchronized(discoveredMacs) {
+                        discoveredMacs[name] = Pair(host, resolved.port)
+                    }
+                    if (!isConnectedState && !isConnecting && !userRequestedDisconnect &&
+                        CloudSessionSync.get(this@LinkConnectionService).isSignedIn()
+                    ) {
+                        val prefs = getSharedPreferences("linktomac", MODE_PRIVATE)
+                        val token = prefs.getString("lastToken", "") ?: ""
+                        val savedMode = prefs.getString("lastMode", "") ?: ""
+                        val savedMacName = prefs.getString("lastMacName", "") ?: ""
+                        if (savedMode != "remote" &&
+                            token.isNotEmpty() &&
+                            savedMacName.isNotBlank() &&
+                            !savedMacName.equals("Mac", ignoreCase = true) &&
+                            name.equals(savedMacName, ignoreCase = true)
+                        ) {
+                            connectToMac(host, resolved.port, token)
+                        } else if (savedMode != "remote" &&
+                            token.isNotEmpty() &&
+                            savedMacName.isNotBlank() &&
+                            !savedMacName.equals("Mac", ignoreCase = true) &&
+                            name.equals("LinkToMac-$savedMacName", ignoreCase = true)
+                        ) {
+                            connectToMac(host, resolved.port, token)
+                        }
+                    }
+                    finishResolve()
                 }
-                finishResolve()
-            }
-        })
+            })
+        } catch (e: Exception) {
+            Log.w(TAG, "mDNS resolveService threw: ${e.message}")
+            finishResolve()
+        }
     }
 
     /** Resolve finished: resume the queued service, or release the slot. */
     private fun finishResolve() {
         val next: NsdServiceInfo?
-        synchronized(this@LinkConnectionService) {
+        synchronized(resolveLock) {
             next = pendingResolve
             pendingResolve = null
         }
         if (next != null) {
             resolveMacService(next)
         } else {
-            synchronized(this@LinkConnectionService) { resolveInFlight = false }
+            synchronized(resolveLock) { resolveInFlight = false }
         }
     }
 
@@ -1235,10 +1293,16 @@ class LinkConnectionService : Service() {
     private fun closeSocketInternal() {
         isConnectedState = false
         isMacAuthenticated = false
-        try { outputStream?.close() } catch (_: Exception) {}
-        try { socket?.close() } catch (_: Exception) {}
-        outputStream = null
-        socket = null
+        val oldOut: OutputStream?
+        val oldSock: Socket?
+        synchronized(writeLock) {
+            oldOut = outputStream
+            oldSock = socket
+            outputStream = null
+            socket = null
+        }
+        try { oldOut?.close() } catch (_: Exception) {}
+        try { oldSock?.close() } catch (_: Exception) {}
         // Abandon any half-received incoming transfers — their handles would
         // otherwise leak and their partial files would never be closed.
         synchronized(incomingFiles) {
@@ -1253,8 +1317,8 @@ class LinkConnectionService : Service() {
     private fun closeSocket(expectedGeneration: Long? = null, overrideStatus: String? = null) {
         // A late failure from an old writer/readLoop must not close a newer
         // healthy socket that happens to use the same service instance.
-        if (expectedGeneration != null && expectedGeneration != connectionGeneration) return
-        connectionGeneration++
+        if (expectedGeneration != null && expectedGeneration != connectionGeneration.get()) return
+        connectionGeneration.incrementAndGet()
         closeSocketInternal()
         // A user tap on Disconnect must never be told "reconnecting
         // automatically" — the engine honours that request and stays off.
@@ -1308,6 +1372,8 @@ class LinkConnectionService : Service() {
                     delay(ReconnectPlanner.REPLAN_DELAY_MS)
                     continue
                 }
+                // Re-check after blocking probeLoopback() so a QR scan or Disconnect isn't clobbered.
+                if (!isActive || isConnectedState || isConnecting || userRequestedDisconnect) return@launch
 
                 statusMessage = StatusCatalog.S.RECONNECTING
                 Log.i(TAG, "Reconnect attempt -> ${target.host}:${target.port} (${target.transport})")
@@ -1339,16 +1405,29 @@ class LinkConnectionService : Service() {
             .build()
     }
 
-    private fun startForegroundNotification(text: String) {
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(
-                FGS_NOTIFICATION_ID,
-                buildForegroundNotification(text),
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            )
-        } else {
-            startForeground(FGS_NOTIFICATION_ID, buildForegroundNotification(text))
+    private fun startForegroundNotification(text: String): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(
+                    FGS_NOTIFICATION_ID,
+                    buildForegroundNotification(text),
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
+            } else {
+                startForeground(FGS_NOTIFICATION_ID, buildForegroundNotification(text))
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "startForeground failed: ${e.message}")
+            false
         }
+    }
+
+    private fun updateNotification(text: String) {
+        try {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.notify(FGS_NOTIFICATION_ID, buildForegroundNotification(text))
+        } catch (_: Exception) {}
     }
 
     /**
@@ -1356,18 +1435,33 @@ class LinkConnectionService : Service() {
      * MediaProjectionManager.getMediaProjection() may be called. Called from
      * MainActivity right after the user grants screen-capture consent.
      */
-    fun beginMediaProjectionForeground() {
+    fun beginMediaProjectionForeground(): Boolean {
         if (Build.VERSION.SDK_INT >= 34) {
-            try {
+            return try {
                 startForeground(
                     FGS_NOTIFICATION_ID,
                     buildForegroundNotification(statusMessage.ifBlank { StatusCatalog.S.NOTIF_ACTIVE }),
                     android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 )
+                true
             } catch (e: Exception) {
                 Log.w(TAG, "FGS mediaProjection upgrade failed: ${e.message}")
+                false
             }
+        }
+        return true
+    }
+
+    fun downgradeForegroundTypes() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            try {
+                startForeground(
+                    FGS_NOTIFICATION_ID,
+                    buildForegroundNotification(statusMessage.ifBlank { StatusCatalog.S.NOTIF_READY }),
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
+            } catch (_: Exception) {}
         }
     }
 
@@ -1464,11 +1558,13 @@ class LinkConnectionService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        instance = null
+        ScreenCameraStreamer.stopAllStreams(releaseProjection = true)
         activeRingtone?.stop()
         activeRingtone = null
         reconnectJob?.cancel()
         usbAutoConnectJob?.cancel()
-        connectionGeneration++
+        connectionGeneration.incrementAndGet()
         writeExecutor.shutdownNow()
         serviceScope.cancel()
         closeSocketInternal()
@@ -1482,7 +1578,7 @@ class LinkConnectionService : Service() {
         }
         discoveryListener = null
         nsdManager = null
-        synchronized(this) {
+        synchronized(resolveLock) {
             pendingResolve = null
             resolveInFlight = false
         }
@@ -1491,7 +1587,6 @@ class LinkConnectionService : Service() {
         SmsLiveObserver.stop(this)
         callStateReceiver?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
         callStateReceiver = null
-        instance = null
     }
 
     private fun postStorageSettingsFallbackNotification() {
@@ -1560,10 +1655,11 @@ class LinkConnectionService : Service() {
 // MARK: - Clipboard Bridge Helper
 object ClipboardManagerBridge {
     @Volatile var syncEnabled: Boolean = true
-    private var lastClipboardText = ""
-    private var lastOutgoingAtMs = 0L
-    private var lastIncomingAtMs = 0L
-    private var lastA11ySyncMs = 0L
+    @Volatile private var lastClipboardText = ""
+    @Volatile private var lastOutgoingAtMs = 0L
+    @Volatile private var lastIncomingAtMs = 0L
+    @Volatile private var lastA11ySyncMs = 0L
+    private const val MAX_CLIPBOARD_BINDER_CHARS = 250_000
     private var clipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
     private var listenerManager: ClipboardManager? = null
 
@@ -1588,19 +1684,19 @@ object ClipboardManagerBridge {
             try {
                 if (isSensitiveClip(cm)) return@OnPrimaryClipChangedListener
                 val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() ?: return@OnPrimaryClipChangedListener
-                if (text.isBlank()) return@OnPrimaryClipChangedListener
+                if (text.isBlank() || text == lastClipboardText) return@OnPrimaryClipChangedListener
                 val now = SystemClock.elapsedRealtime()
-                if (text == lastClipboardText && now - lastIncomingAtMs < 2500L) return@OnPrimaryClipChangedListener
-                if (text == lastClipboardText && now - lastOutgoingAtMs < 1500L) return@OnPrimaryClipChangedListener
                 lastClipboardText = text
                 lastOutgoingAtMs = now
-                ClipboardHistoryStore.record(
-                    context = context,
-                    content = text,
-                    isUrl = ClipboardHistoryStore.isValidWebUrl(text),
-                    source = "Android",
-                    kind = if (ClipboardHistoryStore.isValidWebUrl(text)) "url" else "text"
-                )
+                Thread {
+                    ClipboardHistoryStore.record(
+                        context = context.applicationContext,
+                        content = text,
+                        isUrl = ClipboardHistoryStore.isValidWebUrl(text),
+                        source = "Android",
+                        kind = if (ClipboardHistoryStore.isValidWebUrl(text)) "url" else "text"
+                    )
+                }.start()
                 sendClipboardToMac(text)
             } catch (e: Exception) {
                 Log.w("ClipboardBridge", "Clipboard listener read failed: ${e.message}")
@@ -1625,7 +1721,7 @@ object ClipboardManagerBridge {
         listenerManager = null
     }
 
-    fun sendCurrentClipboardToMac(context: Context) {
+    fun sendCurrentClipboardToMac(context: Context, force: Boolean = true) {
         if (!syncEnabled) return
         Handler(Looper.getMainLooper()).post {
             try {
@@ -1634,16 +1730,19 @@ object ClipboardManagerBridge {
                 val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() ?: return@post
                 if (text.isBlank()) return@post
                 val now = SystemClock.elapsedRealtime()
-                if (text == lastClipboardText && (now - lastIncomingAtMs < 2500L || now - lastOutgoingAtMs < 1500L)) return@post
+                if (!force && text == lastClipboardText) return@post
+                if (force && text == lastClipboardText && (now - lastIncomingAtMs < 2500L || now - lastOutgoingAtMs < 1500L)) return@post
                 lastClipboardText = text
                 lastOutgoingAtMs = now
-                ClipboardHistoryStore.record(
-                    context = context,
-                    content = text,
-                    isUrl = ClipboardHistoryStore.isValidWebUrl(text),
-                    source = "Android",
-                    kind = if (ClipboardHistoryStore.isValidWebUrl(text)) "url" else "text"
-                )
+                Thread {
+                    ClipboardHistoryStore.record(
+                        context = context.applicationContext,
+                        content = text,
+                        isUrl = ClipboardHistoryStore.isValidWebUrl(text),
+                        source = "Android",
+                        kind = if (ClipboardHistoryStore.isValidWebUrl(text)) "url" else "text"
+                    )
+                }.start()
                 sendClipboardToMac(text)
             } catch (e: Exception) {
                 Log.w("ClipboardBridge", "Clipboard read failed: ${e.message}")
@@ -1656,7 +1755,7 @@ object ClipboardManagerBridge {
         val now = SystemClock.elapsedRealtime()
         if (now - lastA11ySyncMs < 1500L) return
         lastA11ySyncMs = now
-        sendCurrentClipboardToMac(context)
+        sendCurrentClipboardToMac(context, force = false)
     }
 
     fun sendClipboardToMac(text: String) {
@@ -1675,11 +1774,16 @@ object ClipboardManagerBridge {
 
     fun applyFromMac(context: Context, text: String) {
         if (!syncEnabled || text.isBlank()) return
-        lastClipboardText = text
+        val safeText = if (text.length > MAX_CLIPBOARD_BINDER_CHARS) text.take(MAX_CLIPBOARD_BINDER_CHARS) else text
+        lastClipboardText = safeText
         lastIncomingAtMs = SystemClock.elapsedRealtime()
         Handler(Looper.getMainLooper()).post {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@post
-            cm.setPrimaryClip(ClipData.newPlainText("LinkToMac", text))
+            try {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@post
+                cm.setPrimaryClip(ClipData.newPlainText("LinkToMac", safeText))
+            } catch (e: Exception) {
+                Log.w("ClipboardBridge", "setPrimaryClip failed: ${e.message}")
+            }
         }
     }
 }

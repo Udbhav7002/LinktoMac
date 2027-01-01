@@ -131,6 +131,7 @@ final class ConnectionManager: ObservableObject {
     private static let maxConnectedSessions = 8
 
     private let h264Decoder = VideoToolboxH264Decoder()
+    private let h264DecodeQueue = DispatchQueue(label: "linktomac.h264.decode", qos: .userInteractive)
 
     private var activeSession: PhoneSession? {
         guard let id = activeSessionId else { return nil }
@@ -188,16 +189,29 @@ final class ConnectionManager: ObservableObject {
 
     // MARK: - Multi-Phone Management
 
+    func rotatePairingToken() {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        let newToken = bytes.map { String(format: "%02x", $0) }.joined()
+        self.pairingToken = newToken
+        UserDefaults.standard.set(newToken, forKey: "LinkToMacPairingToken")
+    }
+
     func selectActiveDevice(_ id: UUID) {
         guard let session = sessions[id], session.isPeerTrusted else { return }
         guard activeSessionId != id else { return }
         activeSessionId = id
         resetVideoPipeline()
         AudioStreamPlayer.shared.stop()
+        AndroidAppsStore.shared.reset()
+        MirrorPopOutController.shared.refreshForActiveDevice()
         syncPublishedStateFromActiveSession()
         ADBBridge.shared.deviceScreenWidth = session.deviceScreenWidth
         ADBBridge.shared.deviceScreenHeight = session.deviceScreenHeight
         refreshConnectedDevicesList()
+        if session.activeStreamMode == "MIRROR" || session.activeStreamMode == "WEBCAM_BACK" || session.activeStreamMode == "WEBCAM_FRONT" {
+            sendEnvelope(LinkEnvelope(type: "STREAM_CONTROL", payload: ["mode": "REFRESH_FRAME"]), to: id)
+        }
     }
 
     func disconnectDevice(_ id: UUID) {
@@ -336,6 +350,8 @@ final class ConnectionManager: ObservableObject {
     func stopServer() {
         serverRetryTimer?.invalidate()
         serverRetryTimer = nil
+        listener?.stateUpdateHandler = nil
+        listener?.newConnectionHandler = nil
         listener?.cancel()
         listener = nil
         PinggyTunnelManager.shared.stopTunnel()
@@ -356,6 +372,8 @@ final class ConnectionManager: ObservableObject {
             print("[LinkToMac] Skipping server start until signed in and ready to pair")
             return
         }
+        listener?.stateUpdateHandler = nil
+        listener?.newConnectionHandler = nil
         listener?.cancel()
         do {
             let tcpOptions = NWProtocolTCP.Options()
@@ -376,13 +394,17 @@ final class ConnectionManager: ObservableObject {
 
             newListener.newConnectionHandler = { [weak self] connection in
                 Task { @MainActor in
-                    self?.acceptConnection(connection)
+                    guard let self, self.listener === newListener else {
+                        connection.cancel()
+                        return
+                    }
+                    self.acceptConnection(connection)
                 }
             }
 
             newListener.stateUpdateHandler = { [weak self] state in
                 Task { @MainActor in
-                    guard let self = self else { return }
+                    guard let self = self, self.listener === newListener else { return }
                     switch state {
                     case .ready:
                         if self.serverError != nil {
@@ -466,7 +488,8 @@ final class ConnectionManager: ObservableObject {
         }
         // Guard against unbounded sockets while allowing multiple phones at once.
         if sessions.count >= Self.maxConnectedSessions {
-            if let stale = sessions.values.first(where: { !$0.isPeerTrusted && !$0.hasReceivedAnyData }) {
+            if let stale = sessions.values.first(where: { !$0.isPeerTrusted && !$0.hasReceivedAnyData })
+                ?? sessions.values.filter({ !$0.isPeerTrusted }).min(by: { $0.connectedAt < $1.connectedAt }) {
                 closeSession(stale, markDisconnectedIfEmpty: false)
             } else {
                 connection.cancel()
@@ -476,12 +499,26 @@ final class ConnectionManager: ObservableObject {
 
         let endpointStr = "\(connection.endpoint)"
         let host: String
-        if let colon = endpointStr.firstIndex(of: ":") {
-            host = String(endpointStr[..<colon])
+        let isLoopback: Bool
+        if case .hostPort(let epHost, _) = connection.endpoint {
+            switch epHost {
+            case .ipv4(let v4):
+                host = v4.debugDescription
+                isLoopback = v4.isLoopback
+            case .ipv6(let v6):
+                host = v6.debugDescription
+                isLoopback = v6.isLoopback
+            case .name(let name, _):
+                host = name
+                isLoopback = (name.lowercased() == "localhost")
+            @unknown default:
+                host = endpointStr
+                isLoopback = false
+            }
         } else {
             host = endpointStr
+            isLoopback = false
         }
-        let isLoopback = endpointStr.contains("127.0.0.1") || endpointStr.contains("::1") || endpointStr.contains("localhost")
         let isRelay = isLoopback && PinggyTunnelManager.shared.isRunning
 
         let session = PhoneSession(
@@ -542,12 +579,15 @@ final class ConnectionManager: ObservableObject {
         // Close any mid-flight incoming files owned by this session.
         if !session.incomingFileHandles.isEmpty {
             let openHandles = session.incomingFileHandles
+            let sidPrefix = "\(session.id.uuidString):"
             session.incomingFileHandles.removeAll()
             fileWriteQueue.async { [weak self] in
                 for (tid, entry) in openHandles {
+                    let key = sidPrefix + tid
                     try? entry.handle.close()
-                    self?.receivedByteCounts.removeValue(forKey: tid)
-                    self?.failedIncomingTransfers.remove(tid)
+                    try? FileManager.default.removeItem(at: entry.url)
+                    self?.receivedByteCounts.removeValue(forKey: key)
+                    self?.failedIncomingTransfers.remove(key)
                 }
             }
             for (tid, _) in openHandles {
@@ -624,12 +664,26 @@ final class ConnectionManager: ObservableObject {
         session.connection.send(content: data, completion: .contentProcessed { _ in })
     }
 
+    private func startPairingTimeout(for session: PhoneSession) {
+        session.pairingRequestTimeout?.cancel()
+        session.pairingRequestTimeout = Task { [weak self, weak session] in
+            let seconds = self?.pairingRequestTimeoutSeconds ?? 45.0
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard let self, let session, !Task.isCancelled else { return }
+            if self.incomingPairingRequest?.sessionId == session.id {
+                self.declinePairingRequest(applyCooldown: false)
+            } else if self.pendingPairingQueue.contains(where: { $0.sessionId == session.id }) {
+                self.closeSession(session, markDisconnectedIfEmpty: true)
+            }
+        }
+    }
+
     private func beginPairingRequest(for session: PhoneSession, deviceName: String) {
-        let dedupeKey = session.remoteDeviceId ?? session.endpointHost
-        if incomingPairingRequest.map({ sessions[$0.sessionId]?.remoteDeviceId ?? $0.host }) == dedupeKey {
+        let dedupeKey = session.remoteDeviceId ?? (session.isLoopback ? session.id.uuidString : session.endpointHost)
+        if incomingPairingRequest.map({ sessions[$0.sessionId]?.remoteDeviceId ?? (sessions[$0.sessionId]?.isLoopback == true ? $0.sessionId.uuidString : $0.host) }) == dedupeKey {
             return
         }
-        if pendingPairingQueue.contains(where: { (sessions[$0.sessionId]?.remoteDeviceId ?? $0.host) == dedupeKey }) {
+        if pendingPairingQueue.contains(where: { (sessions[$0.sessionId]?.remoteDeviceId ?? (sessions[$0.sessionId]?.isLoopback == true ? $0.sessionId.uuidString : $0.host)) == dedupeKey }) {
             return
         }
         session.unauthenticatedTimeoutTask?.cancel()
@@ -639,20 +693,10 @@ final class ConnectionManager: ObservableObject {
             deviceName: Self.sanitizedDeviceName(deviceName),
             host: session.endpointHost
         )
-        session.pairingRequestTimeout?.cancel()
-        session.pairingRequestTimeout = Task { [weak self, weak session] in
-            let seconds = self?.pairingRequestTimeoutSeconds ?? 45.0
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard let self, let session, !Task.isCancelled else { return }
-            if self.incomingPairingRequest?.sessionId == session.id {
-                self.declinePairingRequest()
-            } else if self.pendingPairingQueue.contains(where: { $0.sessionId == session.id }) {
-                self.closeSession(session, markDisconnectedIfEmpty: true)
-            }
-        }
 
         if incomingPairingRequest == nil {
             incomingPairingRequest = request
+            startPairingTimeout(for: session)
         } else if incomingPairingRequest?.sessionId != session.id,
                   !pendingPairingQueue.contains(where: { $0.sessionId == session.id }) {
             pendingPairingQueue.append(request)
@@ -662,8 +706,9 @@ final class ConnectionManager: ObservableObject {
     private func presentNextPairingRequestIfAny() {
         while !pendingPairingQueue.isEmpty {
             let next = pendingPairingQueue.removeFirst()
-            if sessions[next.sessionId] != nil {
+            if let session = sessions[next.sessionId] {
                 incomingPairingRequest = next
+                startPairingTimeout(for: session)
                 return
             }
         }
@@ -682,10 +727,14 @@ final class ConnectionManager: ObservableObject {
         session.unauthenticatedTimeoutTask = nil
         session.isPeerTrusted = true
 
-        sendEnvelope(LinkEnvelope(type: "PAIR_ACCEPTED", payload: [
+        var acceptPayload: [String: String] = [
             "pairToken": pairingToken,
-            "macName": Host.current().localizedName ?? "Mac"
-        ]), to: session.id)
+            "macName": OnboardingStore.shared.effectiveMacName
+        ]
+        if let uid = AuthSessionManager.shared.currentUser?.uid, !uid.isEmpty {
+            acceptPayload["accountUid"] = uid
+        }
+        sendEnvelope(LinkEnvelope(type: "PAIR_ACCEPTED", payload: acceptPayload), to: session.id)
 
         incomingPairingRequest = nil
         if let env = session.heldHelloEnvelope {
@@ -697,12 +746,13 @@ final class ConnectionManager: ObservableObject {
         presentNextPairingRequestIfAny()
     }
 
-    func declinePairingRequest() {
+    func declinePairingRequest(applyCooldown: Bool = true) {
         guard let request = incomingPairingRequest else { return }
         incomingPairingRequest = nil
         if let session = sessions[request.sessionId] {
-            let cooldownKey = session.remoteDeviceId ?? session.endpointHost
-            declinedDeviceCooldowns[cooldownKey] = Date().addingTimeInterval(Self.declinedCooldownSeconds)
+            if applyCooldown, let cooldownKey = session.remoteDeviceId ?? (session.isLoopback ? nil : session.endpointHost) {
+                declinedDeviceCooldowns[cooldownKey] = Date().addingTimeInterval(Self.declinedCooldownSeconds)
+            }
             sendPairDeclined(to: session, reason: "user_declined")
             Task { @MainActor [weak self, weak session] in
                 try? await Task.sleep(nanoseconds: 250_000_000)
@@ -786,15 +836,18 @@ final class ConnectionManager: ObservableObject {
                 session.lastFrameArrivalDate = Date()
                 let gen = videoStreamGeneration
                 let sid = session.id
-                h264Decoder.decode(annexBData: payload) { [weak self] img in
-                    Task { @MainActor in
-                        guard let self,
-                              self.activeSessionId == sid,
-                              self.videoStreamGeneration == gen,
-                              self.activeStreamMode == "MIRROR" || self.activeStreamMode == "WEBCAM_BACK" || self.activeStreamMode == "WEBCAM_FRONT" else {
-                            return
+                let decoder = h264Decoder
+                h264DecodeQueue.async { [weak self] in
+                    decoder.decode(annexBData: payload) { [weak self] img in
+                        Task { @MainActor in
+                            guard let self,
+                                  self.activeSessionId == sid,
+                                  self.videoStreamGeneration == gen,
+                                  self.activeStreamMode == "MIRROR" || self.activeStreamMode == "WEBCAM_BACK" || self.activeStreamMode == "WEBCAM_FRONT" else {
+                                return
+                            }
+                            self.liveVideoFrame = img
                         }
-                        self.liveVideoFrame = img
                     }
                 }
             case .audioFrame:
@@ -884,8 +937,10 @@ final class ConnectionManager: ObservableObject {
         }
         if let trans = env.payload["transport"] {
             if trans == "Remote Relay" {
+                session.isRelay = true
                 session.connectionTransport = "Remote Relay"
             } else if trans == "USB" {
+                session.isRelay = false
                 session.connectionTransport = "USB"
             } else if session.isRelay {
                 session.connectionTransport = "Remote Relay"
@@ -989,8 +1044,9 @@ final class ConnectionManager: ObservableObject {
                 guard canListenForPairing, !myUid.isEmpty, !peerUid.isEmpty, peerUid == myUid else {
                     print("[LinkToMac] Rejected HELLO: account mismatch or not ready (peerUid empty=\(peerUid.isEmpty))")
                     sendPairDeclined(to: session, reason: myUid.isEmpty ? "not_ready" : "account_mismatch")
-                    let key = peerDeviceId.isEmpty ? session.endpointHost : peerDeviceId
-                    declinedDeviceCooldowns[key] = Date().addingTimeInterval(60)
+                    if let key = peerDeviceId.isEmpty ? (session.isLoopback ? nil : session.endpointHost) : peerDeviceId {
+                        declinedDeviceCooldowns[key] = Date().addingTimeInterval(60)
+                    }
                     Task { @MainActor [weak self, weak session] in
                         try? await Task.sleep(nanoseconds: 200_000_000)
                         guard let self, let session else { return }
@@ -999,8 +1055,8 @@ final class ConnectionManager: ObservableObject {
                     return
                 }
 
-                let cooldownKey = peerDeviceId.isEmpty ? session.endpointHost : peerDeviceId
-                if isOnDeclineCooldown(key: cooldownKey) {
+                if let cooldownKey = peerDeviceId.isEmpty ? (session.isLoopback ? nil : session.endpointHost) : peerDeviceId,
+                   isOnDeclineCooldown(key: cooldownKey) {
                     sendPairDeclined(to: session, reason: "cooldown")
                     Task { @MainActor [weak self, weak session] in
                         try? await Task.sleep(nanoseconds: 200_000_000)
@@ -1038,7 +1094,8 @@ final class ConnectionManager: ObservableObject {
                     if session.notifications.count > Self.maxStoredNotifications {
                         session.notifications.removeLast(session.notifications.count - Self.maxStoredNotifications)
                     }
-                    notificationOwner[item.id] = session.id
+                    let scopedKey = "\(session.id.uuidString)::\(item.id)"
+                    notificationOwner[scopedKey] = session.id
                     NotificationCenterBridge.shared.post(
                         item: item,
                         muted: mutedApps.contains(item.packageName),
@@ -1054,9 +1111,10 @@ final class ConnectionManager: ObservableObject {
 
         case "NOTIFICATION_REMOVED":
             if let id = env.payload["id"] {
+                let scopedKey = "\(session.id.uuidString)::\(id)"
                 session.notifications.removeAll { $0.id == id }
-                notificationOwner.removeValue(forKey: id)
-                NotificationCenterBridge.shared.removeDelivered(ids: [id])
+                notificationOwner.removeValue(forKey: scopedKey)
+                NotificationCenterBridge.shared.removeDelivered(ids: [scopedKey, id])
                 if session.id == activeSessionId {
                     self.notifications = session.notifications
                 }
@@ -1066,9 +1124,19 @@ final class ConnectionManager: ObservableObject {
         case "SMS_THREADS_SYNC":
             if let threads = env.smsThreads {
                 var merged = threads
-                for local in session.smsThreads
-                where !threads.contains(where: { $0.address == local.address }) {
-                    merged.append(local)
+                for local in session.smsThreads {
+                    if let idx = merged.firstIndex(where: { $0.address == local.address }) {
+                        // Preserve optimistic pending/failed outgoing bubbles not yet persisted on Android.
+                        let existingIds = Set(merged[idx].messages.map(\.id))
+                        let pending = local.messages.filter {
+                            ($0.deliveryState == "pending" || $0.deliveryState == "failed") && !existingIds.contains($0.id)
+                        }
+                        if !pending.isEmpty {
+                            merged[idx].messages.append(contentsOf: pending)
+                        }
+                    } else {
+                        merged.append(local)
+                    }
                 }
                 session.smsThreads = merged
             }
@@ -1135,7 +1203,8 @@ final class ConnectionManager: ObservableObject {
 
         case "CLIPBOARD_SYNC":
             let content = env.payload["content"] ?? ""
-            let isUrl = env.payload["isUrl"] == "true" || ClipboardSyncManager.isValidWebURL(content)
+            // Derive isUrl strictly from web URL validation — never trust peer-supplied isUrl flag.
+            let isUrl = ClipboardSyncManager.isValidWebURL(content)
             let kind = env.payload["kind"]
             let imageBase64 = env.payload["imageBase64"]
             let fileName = env.payload["fileName"]
@@ -1145,10 +1214,10 @@ final class ConnectionManager: ObservableObject {
                     isUrl: isUrl,
                     kind: kind,
                     imageBase64: imageBase64,
-                    fileName: fileName
+                    fileName: fileName,
+                    relaySourceSessionId: session.id,
+                    relayEnvelope: env
                 )
-                // Relay clipboard seamlessly to any OTHER connected phones.
-                broadcastEnvelope(env, excluding: session.id)
             }
 
         case "URL_HANDOFF":
@@ -1222,31 +1291,40 @@ final class ConnectionManager: ObservableObject {
             guard let tid = env.payload["transferId"],
                   let fileName = env.payload["fileName"],
                   let sizeStr = env.payload["totalBytes"],
-                  let totalBytes = Int64(sizeStr) else { return }
+                  let totalBytes = Int64(sizeStr),
+                  totalBytes >= -1 else { return }
 
-            let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
-                .appendingPathComponent("LinkToMac", isDirectory: true)
+            guard let downloadsBase = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+                print("[LinkToMac] Downloads directory unavailable")
+                return
+            }
+            let downloadsDir = downloadsBase.appendingPathComponent("LinkToMac", isDirectory: true)
             try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
             let safeName = (fileName as NSString).lastPathComponent
-            let destURL: URL
-            if safeName.isEmpty || safeName == "." || safeName == ".." {
-                destURL = downloadsDir.appendingPathComponent("incoming-\(Int(Date().timeIntervalSince1970 * 1000)).bin")
-            } else {
-                destURL = downloadsDir.appendingPathComponent(safeName)
-            }
+            let baseName = (safeName.isEmpty || safeName == "." || safeName == "..")
+                ? "incoming-\(Int(Date().timeIntervalSince1970 * 1000)).bin"
+                : safeName
+            let destURL = Self.uniqueDestinationURL(in: downloadsDir, fileName: baseName)
             let transportLabel = transferTransportLabel(for: session)
+            let transferKey = "\(session.id.uuidString):\(tid)"
+            if let existing = session.incomingFileHandles.removeValue(forKey: tid) {
+                fileWriteQueue.async {
+                    try? existing.handle.close()
+                    try? FileManager.default.removeItem(at: existing.url)
+                }
+            }
             FileManager.default.createFile(atPath: destURL.path, contents: nil)
             if let handle = try? FileHandle(forWritingTo: destURL) {
                 session.incomingFileHandles[tid] = (destURL, handle, totalBytes)
                 fileWriteQueue.async { [weak self] in
-                    self?.receivedByteCounts[tid] = 0
-                    self?.failedIncomingTransfers.remove(tid)
+                    self?.receivedByteCounts[transferKey] = 0
+                    self?.failedIncomingTransfers.remove(transferKey)
                 }
                 recordTransfer(ActiveTransferItem(
                     id: tid,
-                    fileName: fileName,
+                    fileName: destURL.lastPathComponent,
                     direction: "Receiving from Android",
-                    totalBytes: totalBytes,
+                    totalBytes: max(0, totalBytes),
                     transferredBytes: 0,
                     transport: transportLabel
                 ))
@@ -1254,9 +1332,9 @@ final class ConnectionManager: ObservableObject {
                 print("[LinkToMac] Could not open \(destURL.path) for writing — incoming transfer dropped")
                 recordTransfer(ActiveTransferItem(
                     id: tid,
-                    fileName: fileName,
+                    fileName: destURL.lastPathComponent,
                     direction: "Receiving from Android",
-                    totalBytes: totalBytes,
+                    totalBytes: max(0, totalBytes),
                     transferredBytes: 0,
                     transport: transportLabel,
                     isFailed: true
@@ -1268,11 +1346,13 @@ final class ConnectionManager: ObservableObject {
             if let entry = session.incomingFileHandles.removeValue(forKey: tid) {
                 let shouldReveal = env.payload["revealInFinder"] == "true"
                 let expectedBytes = entry.expectedBytes
+                let transferKey = "\(session.id.uuidString):\(tid)"
                 fileWriteQueue.async { [weak self] in
                     try? entry.handle.close()
-                    let received = self?.receivedByteCounts.removeValue(forKey: tid) ?? 0
-                    let writeFailed = self?.failedIncomingTransfers.remove(tid) != nil
-                    let isComplete = received == expectedBytes && !writeFailed
+                    let received = self?.receivedByteCounts.removeValue(forKey: transferKey) ?? 0
+                    let writeFailed = self?.failedIncomingTransfers.remove(transferKey) != nil
+                    // Treat negative expectedBytes as unknown-length stream (e.g., virtual content:// URI).
+                    let isComplete = (expectedBytes < 0 || received == expectedBytes) && !writeFailed
                     if shouldReveal && isComplete {
                         Task { @MainActor in
                             NSWorkspace.shared.activateFileViewerSelecting([entry.url])
@@ -1284,7 +1364,8 @@ final class ConnectionManager: ObservableObject {
                     Task { @MainActor in
                         if let idx = self?.transfers.firstIndex(where: { $0.id == tid }) {
                             if isComplete {
-                                self?.transfers[idx].transferredBytes = self?.transfers[idx].totalBytes ?? received
+                                self?.transfers[idx].totalBytes = max(self?.transfers[idx].totalBytes ?? 0, received)
+                                self?.transfers[idx].transferredBytes = received
                                 self?.transfers[idx].isCompleted = true
                             } else {
                                 print("[LinkToMac] Incoming transfer '\(entry.url.lastPathComponent)' truncated: \(received)/\(expectedBytes) bytes — marked failed")
@@ -1298,11 +1379,12 @@ final class ConnectionManager: ObservableObject {
         case "FILE_TRANSFER_FAILED":
             guard let tid = env.payload["transferId"] else { return }
             if let entry = session.incomingFileHandles.removeValue(forKey: tid) {
+                let transferKey = "\(session.id.uuidString):\(tid)"
                 fileWriteQueue.async { [weak self] in
                     try? entry.handle.close()
                     try? FileManager.default.removeItem(at: entry.url)
-                    self?.receivedByteCounts.removeValue(forKey: tid)
-                    self?.failedIncomingTransfers.remove(tid)
+                    self?.receivedByteCounts.removeValue(forKey: transferKey)
+                    self?.failedIncomingTransfers.remove(transferKey)
                 }
             }
             if let idx = transfers.firstIndex(where: { $0.id == tid }) {
@@ -1321,6 +1403,20 @@ final class ConnectionManager: ObservableObject {
         return session.connectionTransport
     }
 
+    private static func uniqueDestinationURL(in directory: URL, fileName: String) -> URL {
+        let fm = FileManager.default
+        let candidate = directory.appendingPathComponent(fileName)
+        if !fm.fileExists(atPath: candidate.path) { return candidate }
+        let ext = (fileName as NSString).pathExtension
+        let stem = (fileName as NSString).deletingPathExtension
+        for index in 1...9999 {
+            let nextName = ext.isEmpty ? "\(stem) (\(index))" : "\(stem) (\(index)).\(ext)"
+            let nextURL = directory.appendingPathComponent(nextName)
+            if !fm.fileExists(atPath: nextURL.path) { return nextURL }
+        }
+        return directory.appendingPathComponent("\(UUID().uuidString)-\(fileName)")
+    }
+
     // MARK: - Incoming Binary File Chunks
     private func handleBinaryFileChunk(_ payload: Data, for session: PhoneSession) {
         guard payload.count > 36 else { return }
@@ -1329,13 +1425,14 @@ final class ConnectionManager: ObservableObject {
         let chunkData = payload.subdata(in: 36..<payload.count)
 
         guard let entry = session.incomingFileHandles[tid] else { return }
+        let transferKey = "\(session.id.uuidString):\(tid)"
         let bytesWritten = Int64(chunkData.count)
         fileWriteQueue.async { [weak self] in
             guard let self else { return }
             do {
                 try entry.handle.write(contentsOf: chunkData)
-                let newTotal = (self.receivedByteCounts[tid] ?? 0) + bytesWritten
-                self.receivedByteCounts[tid] = newTotal
+                let newTotal = (self.receivedByteCounts[transferKey] ?? 0) + bytesWritten
+                self.receivedByteCounts[transferKey] = newTotal
                 if newTotal == entry.expectedBytes || newTotal % (262144) < bytesWritten {
                     Task { @MainActor in
                         if let idx = self.transfers.firstIndex(where: { $0.id == tid }) {
@@ -1344,7 +1441,7 @@ final class ConnectionManager: ObservableObject {
                     }
                 }
             } catch {
-                self.failedIncomingTransfers.insert(tid)
+                self.failedIncomingTransfers.insert(transferKey)
                 print("[LinkToMac] Write failed for incoming transfer '\(entry.url.lastPathComponent)': \(error.localizedDescription)")
                 Task { @MainActor in
                     if let idx = self.transfers.firstIndex(where: { $0.id == tid }) {
@@ -1396,9 +1493,29 @@ final class ConnectionManager: ObservableObject {
         sendEnvelope(LinkEnvelope(type: "HELLO", payload: payload), to: session.id)
     }
 
+    func muteApp(_ packageName: String) {
+        mutedApps.insert(packageName)
+        var removedIds: [String] = []
+        for session in sessions.values {
+            let matches = session.notifications.filter { $0.packageName == packageName }
+            for item in matches {
+                let scopedKey = "\(session.id.uuidString)::\(item.id)"
+                notificationOwner.removeValue(forKey: scopedKey)
+                removedIds.append(scopedKey)
+                removedIds.append(item.id)
+            }
+            session.notifications.removeAll { $0.packageName == packageName }
+        }
+        notifications.removeAll { $0.packageName == packageName }
+        NotificationCenterBridge.shared.removeDelivered(ids: removedIds)
+        refreshConnectedDevicesList()
+    }
+
     func sendNotificationReply(notificationId: String, replyText: String, sessionId: UUID? = nil) {
         guard !replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let targetId = sessionId ?? notificationOwner[notificationId] ?? activeSessionId
+        let ownerId = sessionId.flatMap { notificationOwner["\($0.uuidString)::\(notificationId)"] }
+            ?? notificationOwner.first(where: { $0.key.hasSuffix("::\(notificationId)") })?.value
+        let targetId = sessionId ?? ownerId ?? activeSessionId
         guard let targetId, let session = sessions[targetId] else { return }
         sendEnvelope(LinkEnvelope(
             type: "NOTIFICATION_REPLY",
@@ -1412,12 +1529,29 @@ final class ConnectionManager: ObservableObject {
         if targetId == activeSessionId {
             pendingReplyIds = session.pendingReplyIds
         }
+        // Clear stuck pending state if ACK never arrives.
+        Task { @MainActor [weak self, weak session] in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            guard let self, let session, session.pendingReplyIds.contains(notificationId) else { return }
+            session.pendingReplyIds.remove(notificationId)
+            session.pendingReplies.removeValue(forKey: notificationId)
+            if targetId == self.activeSessionId {
+                self.pendingReplyIds = session.pendingReplyIds
+            }
+        }
     }
 
     func dismissNotification(notificationId: String, sessionId: UUID? = nil) {
-        let targetId = sessionId ?? notificationOwner[notificationId] ?? activeSessionId
-        notificationOwner.removeValue(forKey: notificationId)
-        NotificationCenterBridge.shared.removeDelivered(ids: [notificationId])
+        let ownerId = sessionId.flatMap { notificationOwner["\($0.uuidString)::\(notificationId)"] }
+            ?? notificationOwner.first(where: { $0.key.hasSuffix("::\(notificationId)") })?.value
+        let targetId = sessionId ?? ownerId ?? activeSessionId
+        if let targetId {
+            let scopedKey = "\(targetId.uuidString)::\(notificationId)"
+            notificationOwner.removeValue(forKey: scopedKey)
+            NotificationCenterBridge.shared.removeDelivered(ids: [scopedKey, notificationId])
+        } else {
+            NotificationCenterBridge.shared.removeDelivered(ids: [notificationId])
+        }
         if let targetId, let session = sessions[targetId] {
             session.notifications.removeAll { $0.id == notificationId }
             if targetId == activeSessionId {
@@ -1434,10 +1568,11 @@ final class ConnectionManager: ObservableObject {
     func clearAllNotifications() {
         guard let session = activeSession else { return }
         let ids = session.notifications.map(\.id)
+        let scopedIds = ids.map { "\(session.id.uuidString)::\($0)" }
         session.notifications.removeAll()
         notifications = []
-        for id in ids { notificationOwner.removeValue(forKey: id) }
-        NotificationCenterBridge.shared.removeDelivered(ids: ids)
+        for scoped in scopedIds { notificationOwner.removeValue(forKey: scoped) }
+        NotificationCenterBridge.shared.removeDelivered(ids: scopedIds + ids)
         for id in ids {
             sendEnvelope(LinkEnvelope(
                 type: "NOTIFICATION_REMOVED",
@@ -1678,6 +1813,12 @@ final class ConnectionManager: ObservableObject {
                 guard !didFail, let liveSession = self.sessions[sessionId], liveSession.connection === connection else {
                     if let idx = self.transfers.firstIndex(where: { $0.id == transferId }) {
                         self.transfers[idx].isFailed = true
+                    }
+                    if let liveSession = self.sessions[sessionId], liveSession.connection === connection {
+                        self.sendEnvelope(LinkEnvelope(
+                            type: "FILE_TRANSFER_FAILED",
+                            payload: ["transferId": transferId, "fileName": fileName]
+                        ), to: sessionId)
                     }
                     return
                 }

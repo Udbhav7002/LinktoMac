@@ -179,9 +179,12 @@ object SettingsIntents {
      */
     fun permissionStates(context: Context): Map<PermissionKey, Boolean> {
         val notificationsEnabledInSettings = try {
-            Settings.Secure.getString(
+            val raw = Settings.Secure.getString(
                 context.contentResolver, "enabled_notification_listeners"
-            )?.contains(context.packageName) == true
+            ).orEmpty()
+            raw.split(':').any { entry ->
+                android.content.ComponentName.unflattenFromString(entry)?.packageName == context.packageName
+            }
         } catch (_: Exception) {
             false
         }
@@ -365,7 +368,11 @@ object SettingsIntents {
         }
         for (spec in specs) {
             try {
-                context.startActivity(spec.toIntent())
+                val intent = spec.toIntent()
+                if (context !is android.app.Activity) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
                 return spec.describe()
             } catch (_: ActivityNotFoundException) {
                 // Rare: some Samsung/OPPO builds drop AOSP panes (matrix §6) —

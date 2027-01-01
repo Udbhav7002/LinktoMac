@@ -93,6 +93,9 @@ struct MainDashboardView: View {
         .sheet(isPresented: $showWirelessDebug) {
             WirelessDebugSetupSheet(onClose: { showWirelessDebug = false })
         }
+        .onAppear {
+            showCall = conn.callState.isActive
+        }
         .onChange(of: conn.callState.isActive) { active in
             showCall = active
         }

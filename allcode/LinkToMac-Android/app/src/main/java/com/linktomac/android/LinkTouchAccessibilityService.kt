@@ -65,12 +65,14 @@ class LinkTouchAccessibilityService : AccessibilityService() {
     private var isDragActive = false
     private var dragInFlight = false
     private var dragEndPending = false
+    private var dragGeneration = 0L
     private var activeDragStroke: GestureDescription.StrokeDescription? = null
     private var dragLastPoint: Pair<Float, Float>? = null
     private val pendingDragPoints = ArrayDeque<Pair<Float, Float>>()
 
     // Coalesced smooth scroll state (accessed only on mainHandler)
     private var scrollInFlight = false
+    private var scrollGeneration = 0L
     private var activeScrollStroke: GestureDescription.StrokeDescription? = null
     private var scrollFingerPos: Pair<Float, Float>? = null
     private var scrollAnchorNormX = 0.5f
@@ -217,7 +219,7 @@ class LinkTouchAccessibilityService : AccessibilityService() {
         runOnMain {
             if (!isDragActive) return@runOnMain
             dragEndPending = true
-            if (activeDragStroke == null && pendingDragPoints.isEmpty()) {
+            if (activeDragStroke == null && !dragInFlight && pendingDragPoints.isEmpty()) {
                 val pt = dragLastPoint
                 resetDragState()
                 if (pt != null) {
@@ -299,9 +301,11 @@ class LinkTouchAccessibilityService : AccessibilityService() {
         }
 
         dragInFlight = true
+        val myDragGen = ++dragGeneration
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val scheduled = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
+                if (myDragGen != dragGeneration) return
                 dragInFlight = false
                 if (willContinue && isDragActive) {
                     activeDragStroke = stroke
@@ -314,6 +318,7 @@ class LinkTouchAccessibilityService : AccessibilityService() {
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (myDragGen != dragGeneration) return
                 Log.w(TAG, "Drag gesture cancelled")
                 resetDragState()
             }
@@ -552,9 +557,11 @@ class LinkTouchAccessibilityService : AccessibilityService() {
         }
 
         scrollInFlight = true
+        val myScrollGen = ++scrollGeneration
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val scheduled = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
+                if (myScrollGen != scrollGeneration) return
                 scrollInFlight = false
                 if (willContinue) {
                     activeScrollStroke = stroke
@@ -576,6 +583,7 @@ class LinkTouchAccessibilityService : AccessibilityService() {
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
+                if (myScrollGen != scrollGeneration) return
                 Log.w(TAG, "Scroll gesture cancelled")
                 resetScrollState()
             }
@@ -592,7 +600,7 @@ class LinkTouchAccessibilityService : AccessibilityService() {
      */
     fun performNormalizedPinch(normX: Float, normY: Float, scale: Float): Boolean {
         runOnMain {
-            if (scale <= 0.1f || abs(scale - 1f) < 0.02f) return@runOnMain
+            if (!scale.isFinite() || scale <= 0.1f || abs(scale - 1f) < 0.02f) return@runOnMain
             resetDragState()
             resetScrollState()
             val (width, height) = realSize()
@@ -678,6 +686,7 @@ class LinkTouchAccessibilityService : AccessibilityService() {
             val updated = current.substring(0, selStart) + inputText + current.substring(selEnd)
             val newCursor = selStart + inputText.length
 
+            if (node.isPassword) return@runOnMain
             val setArgs = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated)
             }
@@ -688,9 +697,6 @@ class LinkTouchAccessibilityService : AccessibilityService() {
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newCursor)
                 }
                 node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
-            } else {
-                // Fallback: try pasting directly if the widget rejects SET_TEXT.
-                node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             }
         }
         return true
@@ -741,11 +747,7 @@ class LinkTouchAccessibilityService : AccessibilityService() {
     }
 
     private fun handleEnterKey() {
-        val node = findFocusedInputNode()
-        if (node == null) {
-            performNormalizedTap(0.5f, 0.5f)
-            return
-        }
+        val node = findFocusedInputNode() ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val hasImeAction = node.actionList.any {
                 it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
@@ -877,30 +879,39 @@ class LinkTouchAccessibilityService : AccessibilityService() {
                 override fun onSuccess(result: ScreenshotResult) {
                     val hwBuffer = result.hardwareBuffer
                     val colorSpace = result.colorSpace
+                    var hwBmp: Bitmap? = null
+                    var swBmp: Bitmap? = null
+                    var scaled: Bitmap? = null
                     try {
-                        val hwBmp = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
+                        hwBmp = Bitmap.wrapHardwareBuffer(hwBuffer, colorSpace)
                         if (hwBmp == null) {
                             callback(null, -2)
                             return
                         }
-                        val origW = hwBmp.width
-                        val origH = hwBmp.height
+                        swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false)
+                        if (swBmp == null) {
+                            callback(null, -3)
+                            return
+                        }
+                        val origW = swBmp.width
+                        val origH = swBmp.height
                         val shortEdge = min(origW, origH).coerceAtLeast(1)
                         val targetShort = shortEdgeTarget.coerceIn(240, 1080).toFloat()
                         val scale = (targetShort / shortEdge.toFloat()).coerceAtMost(1f)
                         val targetW = (origW * scale).toInt().coerceAtLeast(1)
                         val targetH = (origH * scale).toInt().coerceAtLeast(1)
 
-                        val scaled = Bitmap.createScaledBitmap(hwBmp, targetW, targetH, true)
+                        scaled = Bitmap.createScaledBitmap(swBmp, targetW, targetH, true)
                         val baos = ByteArrayOutputStream()
                         scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(25, 95), baos)
-                        scaled.recycle()
-                        hwBmp.recycle()
                         callback(baos.toByteArray(), 0)
                     } catch (e: Exception) {
                         Log.w(TAG, "captureScreenJpeg processing failed: ${e.message}")
                         callback(null, -3)
                     } finally {
+                        if (scaled != null && scaled !== swBmp && scaled !== hwBmp) scaled.recycle()
+                        swBmp?.recycle()
+                        hwBmp?.recycle()
                         hwBuffer.close()
                     }
                 }

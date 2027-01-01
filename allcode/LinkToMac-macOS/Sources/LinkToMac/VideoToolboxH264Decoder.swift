@@ -102,12 +102,11 @@ final class VideoToolboxH264Decoder {
 
     /// Tears down the decompression session and clears cached parameter sets.
     func reset() {
+        decodeLock.lock()
+        defer { decodeLock.unlock() }
         handlerLock.lock()
         onFrameHandler = nil
         handlerLock.unlock()
-
-        decodeLock.lock()
-        defer { decodeLock.unlock() }
         invalidateSessionLocked()
         formatDescription = nil
         sps = nil

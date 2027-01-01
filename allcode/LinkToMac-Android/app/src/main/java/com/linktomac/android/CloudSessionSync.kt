@@ -138,13 +138,17 @@ class CloudSessionSync private constructor(private val context: Context) {
     private var authListenerAttached = false
     private var activeSubscribedUid: String? = null
 
-    private var lastSessionId: String? = null
-    private var lastDisconnectTime: Long = 0
+    @Volatile private var lastSessionId: String? = null
+    @Volatile private var lastActiveControlKey: String = ""
+    @Volatile private var lastDisconnectTime: Long = -1L
 
+    @Volatile
     var lastVideoHost: String = ""
         private set
+    @Volatile
     var lastVideoPort: Int = 27189
         private set
+    @Volatile
     var lastVideoToken: String = ""
         private set
 
@@ -177,7 +181,7 @@ class CloudSessionSync private constructor(private val context: Context) {
                     val prevUid = prefs.getString("last_synced_uid", null)
                     if (user != null) {
                         if (OnboardingStateMachine.shouldFlushAccountState(prevUid, user.uid)) {
-                            clearRelayState()
+                            clearPairedAccountData()
                         }
                         prefs.edit()
                             .putString("last_synced_uid", user.uid)
@@ -205,10 +209,27 @@ class CloudSessionSync private constructor(private val context: Context) {
     private fun clearRelayState() {
         sessionListener?.remove()
         sessionListener = null
+        activeSubscribedUid = null
         lastSessionId = null
+        lastActiveControlKey = ""
         lastVideoHost = ""
         lastVideoToken = ""
         pendingRemoteVideo = false
+    }
+
+    private fun clearPairedAccountData() {
+        clearRelayState()
+        context.getSharedPreferences("linktomac", Context.MODE_PRIVATE).edit()
+            .remove("lastHost")
+            .remove("lastPort")
+            .remove("lastToken")
+            .remove("lastMacName")
+            .remove("lastWifiHost")
+            .remove("lastMode")
+            .remove("lastTransport")
+            .apply()
+        ClipboardHistoryStore.clear(context)
+        LinkConnectionService.instance?.disconnect()
     }
 
     fun signInWithGoogle(idToken: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
@@ -232,7 +253,7 @@ class CloudSessionSync private constructor(private val context: Context) {
                     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     val prevUid = prefs.getString("last_synced_uid", null)
                     if (OnboardingStateMachine.shouldFlushAccountState(prevUid, user.uid)) {
-                        clearRelayState()
+                        clearPairedAccountData()
                     }
                     prefs.edit()
                         .putString("last_synced_uid", user.uid)
@@ -255,15 +276,13 @@ class CloudSessionSync private constructor(private val context: Context) {
 
     fun signOut() {
         logEvent("logout")
-        clearRelayState()
-        activeSubscribedUid = null
+        clearPairedAccountData()
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putString("login_status", LoginStatus.SIGNED_OUT.id)
             .remove("last_synced_uid")
             .apply()
         try {
-            LinkConnectionService.instance?.disconnect()
             auth?.signOut()
         } catch (e: Exception) {
             Log.w(TAG, "Sign-out failed: ${e.message}")
@@ -425,19 +444,25 @@ class CloudSessionSync private constructor(private val context: Context) {
         val uid = user.uid
         scope.launch {
             try {
+                // Force a fresh token check so we fail early on stale sessions before wiping Firestore.
+                val lastSignIn = user.metadata?.lastSignInTimestamp ?: 0L
+                val ageMs = System.currentTimeMillis() - lastSignIn
+                if (lastSignIn > 0L && ageMs > 4 * 60 * 1000L) {
+                    launch(Dispatchers.Main) {
+                        onError("For security, please sign out, sign back in, and try deleting again.")
+                    }
+                    return@launch
+                }
                 val userRef = db.collection("users").document(uid)
                 for (sub in listOf("devices", "sessions", "stats")) {
-                    val docs = runCatching { userRef.collection(sub).get().await() }.getOrNull()
-                    docs?.documents?.forEach { doc -> runCatching { doc.reference.delete().await() } }
+                    val docs = userRef.collection(sub).get().await()
+                    docs.documents.forEach { doc -> doc.reference.delete().await() }
                 }
-                val feedbackDocs = runCatching {
-                    db.collection("feedback").whereEqualTo("uid", uid).get().await()
-                }.getOrNull()
-                feedbackDocs?.documents?.forEach { doc -> runCatching { doc.reference.delete().await() } }
-                runCatching { userRef.delete().await() }
+                val feedbackDocs = db.collection("feedback").whereEqualTo("uid", uid).get().await()
+                feedbackDocs.documents.forEach { doc -> doc.reference.delete().await() }
+                userRef.delete().await()
                 user.delete().await()
-                clearRelayState()
-                activeSubscribedUid = null
+                clearPairedAccountData()
                 context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
                     .remove("last_synced_uid")
                     .putString("login_status", LoginStatus.SIGNED_OUT.id)
@@ -484,28 +509,36 @@ class CloudSessionSync private constructor(private val context: Context) {
                 )
 
                 val now = System.currentTimeMillis()
-                if (lastSessionId == parsed.sessionId && !parsed.active && (now - lastDisconnectTime < 30_000)) {
+                if (lastSessionId == parsed.sessionId && !parsed.active &&
+                    lastDisconnectTime >= 0L && (now - lastDisconnectTime < 30_000)
+                ) {
                     Log.i(TAG, "Mac restart detected — holding for reconnect")
                     return@addSnapshotListener
                 }
 
-                if (parsed.active && parsed.videoHost.isNotEmpty()) {
+                if (parsed.active && parsed.controlHost.isNotBlank()) {
+                    val sessionKey = "${parsed.sessionId}|${parsed.controlHost}|${parsed.controlPort}|${parsed.videoHost}|${parsed.videoPort}|${parsed.token}"
+                    if (sessionKey == lastActiveControlKey) {
+                        return@addSnapshotListener
+                    }
+                    lastActiveControlKey = sessionKey
                     lastSessionId = parsed.sessionId
                     lastVideoHost = parsed.videoHost
                     lastVideoPort = parsed.videoPort
                     lastVideoToken = parsed.token
+                    // Connect over the framed control channel; do NOT dial the legacy raw
+                    // mirror_client handshake against the single Pinggy control port (54921),
+                    // which macOS immediately drops and which used to kill active local mirrors.
                     scope.launch {
-                        if (parsed.controlHost.isNotBlank()) {
-                            LinkConnectionService.instance?.connectToMac(
-                                parsed.controlHost,
-                                parsed.controlPort,
-                                parsed.token,
-                                "remote",
-                            )
-                        }
-                        startRemoteVideo()
+                        LinkConnectionService.instance?.connectToMac(
+                            parsed.controlHost,
+                            parsed.controlPort,
+                            parsed.token,
+                            "remote",
+                        )
                     }
                 } else {
+                    lastActiveControlKey = ""
                     if (!parsed.active) lastDisconnectTime = now
                     pendingRemoteVideo = false
                     if (LinkConnectionService.activeTransport == "Remote Relay") {

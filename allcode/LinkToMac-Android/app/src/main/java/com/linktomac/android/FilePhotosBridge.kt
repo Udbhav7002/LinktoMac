@@ -205,6 +205,7 @@ object FilePhotosBridge {
         val entries = linkedMapOf<String, JSONObject>()
         try {
             val projection = arrayOf(
+                MediaStore.Files.FileColumns._ID,
                 MediaStore.Files.FileColumns.DATA,
                 MediaStore.Files.FileColumns.DISPLAY_NAME,
                 MediaStore.Files.FileColumns.SIZE,
@@ -227,6 +228,7 @@ object FilePhotosBridge {
                 if (selectionArgs.isEmpty()) null else selectionArgs,
                 null
             )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(MediaStore.Files.FileColumns._ID)
                 val dataIdx = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATA)
                 val nameIdx = cursor.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
                 val sizeIdx = cursor.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
@@ -261,9 +263,14 @@ object FilePhotosBridge {
                         if (!entries.containsKey(key)) {
                             val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx).coerceAtLeast(0L) else 0L
                             val modSec = if (modIdx >= 0) cursor.getLong(modIdx).coerceAtLeast(0L) else 0L
+                            val rowId = if (idIdx >= 0) cursor.getLong(idIdx) else -1L
+                            val contentUri = if (rowId >= 0L) {
+                                android.content.ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), rowId).toString()
+                            } else ""
                             entries[key] = JSONObject().apply {
                                 put("name", name)
                                 put("path", rawPath.ifEmpty { File(dir, name).absolutePath })
+                                if (contentUri.isNotEmpty()) put("contentUri", contentUri)
                                 put("sizeBytes", size)
                                 put("isDirectory", false)
                                 put("lastModified", modSec * 1000L)
@@ -498,7 +505,8 @@ object FilePhotosBridge {
             return
         }
 
-        val fetchCap = safeOffset + safeLimit + 1
+        val clampedOffset = safeOffset.coerceAtMost(5_000)
+        val fetchCap = (clampedOffset.toLong() + safeLimit.toLong() + 1L).coerceAtMost(5_500L).toInt()
         val merged = mutableListOf<MediaRow>()
         var totalAvailable = 0
         var queryError: String? = null
@@ -549,55 +557,50 @@ object FilePhotosBridge {
                 .thenByDescending { it.id }
         )
 
-        val hasMore = merged.size > safeOffset + safeLimit || totalAvailable > safeOffset + safeLimit
-        val page = merged.drop(safeOffset).take(safeLimit)
+        val hasMore = merged.size > clampedOffset + safeLimit || totalAvailable > clampedOffset + safeLimit
+        val page = merged.drop(clampedOffset).take(safeLimit)
         val arr = JSONArray()
-        val thumbExecutor = Executors.newFixedThreadPool(THUMB_THREADS)
-        val items = try {
-            val tasks = page.map { row ->
-                Callable<JSONObject> {
-                    var thumbB64 = ""
+        val tasks = page.map { row ->
+            Callable<JSONObject> {
+                var thumbB64 = ""
+                try {
+                    val bmp = context.contentResolver.loadThumbnail(
+                        row.contentUri,
+                        Size(THUMB_SIZE_PX, THUMB_SIZE_PX),
+                        null
+                    )
                     try {
-                        val bmp = context.contentResolver.loadThumbnail(
-                            row.contentUri,
-                            Size(THUMB_SIZE_PX, THUMB_SIZE_PX),
-                            null
-                        )
-                        try {
-                            val baos = ByteArrayOutputStream()
-                            bmp.compress(Bitmap.CompressFormat.JPEG, THUMB_JPEG_QUALITY, baos)
-                            thumbB64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                        } finally {
-                            bmp.recycle()
-                        }
-                    } catch (_: Exception) {}
-
-                    JSONObject().apply {
-                        // Prefix with media table so image and video _IDs never collide.
-                        put("id", "${if (row.isVideo) "v" else "i"}_${row.id}")
-                        put("name", row.name)
-                        put("path", row.path)
-                        put("contentUri", row.contentUri.toString())
-                        put("dateTaken", row.dateTakenMs)
-                        put("dateModified", row.dateModifiedSec * 1000L)
-                        put("sizeBytes", row.sizeBytes)
-                        put("isVideo", row.isVideo)
-                        put("durationMs", row.durationMs)
-                        put("thumbnailBase64", thumbB64)
+                        val baos = ByteArrayOutputStream()
+                        bmp.compress(Bitmap.CompressFormat.JPEG, THUMB_JPEG_QUALITY, baos)
+                        thumbB64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                    } finally {
+                        bmp.recycle()
                     }
+                } catch (_: Exception) {}
+
+                JSONObject().apply {
+                    // Prefix with media table so image and video _IDs never collide.
+                    put("id", "${if (row.isVideo) "v" else "i"}_${row.id}")
+                    put("name", row.name)
+                    put("path", row.path)
+                    put("contentUri", row.contentUri.toString())
+                    put("dateTaken", row.dateTakenMs)
+                    put("dateModified", row.dateModifiedSec * 1000L)
+                    put("sizeBytes", row.sizeBytes)
+                    put("isVideo", row.isVideo)
+                    put("durationMs", row.durationMs)
+                    put("thumbnailBase64", thumbB64)
                 }
             }
-            thumbExecutor.invokeAll(tasks).mapNotNull { runCatching { it.get() }.getOrNull() }
-        } finally {
-            thumbExecutor.shutdownNow()
         }
+        val items = sharedThumbExecutor.invokeAll(tasks).mapNotNull { runCatching { it.get() }.getOrNull() }
         for (obj in items) {
             arr.put(obj)
         }
 
         sendPhotosResponse(
             photos = arr,
-            offset = safeOffset,
+            offset = clampedOffset,
             limit = safeLimit,
             hasMore = hasMore,
             totalCount = totalAvailable.coerceAtLeast(safeOffset + page.size),
@@ -699,7 +702,21 @@ object FilePhotosBridge {
         LinkConnectionService.instance?.sendRawFrame(frame)
     }
 
-    fun streamFileToMac(path: String, fileName: String, revealInFinder: String = "true") {
+    private val sharedThumbExecutor = Executors.newFixedThreadPool(THUMB_THREADS) { r ->
+        Thread(r, "LinkToMacThumb").apply { isDaemon = true }
+    }
+
+    fun streamFileToMac(
+        path: String,
+        fileName: String,
+        revealInFinder: String = "true",
+        allowInternalCache: Boolean = false
+    ) {
+        if (!allowInternalCache && !isAllowedPath(path)) {
+            Log.w(TAG, "Rejected FILE_PULL_REQ outside allowed storage roots: $path")
+            LinkConnectionService.statusMessage = StatusCatalog.S.FILE_NOT_FOUND
+            return
+        }
         val file = File(path)
         if (!file.exists() || !file.isFile) {
             // The Mac's transfer card would otherwise spin forever waiting for
@@ -754,7 +771,7 @@ object FilePhotosBridge {
     ) {
         if (contentUriStr.isNotBlank()) {
             val uri = runCatching { Uri.parse(contentUriStr) }.getOrNull()
-            if (uri != null && uri.scheme == "content") {
+            if (uri != null && uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY) {
                 val inputStream = try {
                     context.contentResolver.openInputStream(uri)
                 } catch (e: Exception) {
@@ -809,7 +826,7 @@ object FilePhotosBridge {
                 }
             } catch (_: Exception) {}
         }
-        return displayName to size.coerceAtLeast(0L)
+        return displayName to if (size > 0L) size else -1L
     }
 
     private fun streamInputStream(
@@ -836,7 +853,7 @@ object FilePhotosBridge {
                 payloadMap = mapOf(
                     "transferId" to tid,
                     "fileName" to fileName,
-                    "totalBytes" to totalBytes.coerceAtLeast(0L).toString()
+                    "totalBytes" to (if (totalBytes >= 0L) totalBytes else -1L).toString()
                 )
             )
             initialService.sendRawFrameBlocking(startFrame)

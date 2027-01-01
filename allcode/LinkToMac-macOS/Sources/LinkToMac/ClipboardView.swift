@@ -428,7 +428,8 @@ private struct ClipboardShelfCard: View {
                 .controlSize(.small)
                 .disabled(fileURLIfExists == nil)
             } else if isLink {
-                if let url = URL(string: item.content.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                if ClipboardSyncManager.isValidWebURL(item.content),
+                   let url = URL(string: item.content.trimmingCharacters(in: .whitespacesAndNewlines)) {
                     Button("Open on Mac") { onOpenURLOnMac(url) }
                         .controlSize(.small)
                 }

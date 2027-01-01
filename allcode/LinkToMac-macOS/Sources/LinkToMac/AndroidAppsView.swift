@@ -44,6 +44,18 @@ final class AndroidAppsStore: ObservableObject {
 
     private init() {}
 
+    func reset() {
+        loadingTimeoutTask?.cancel()
+        loadingTimeoutTask = nil
+        messageClearTask?.cancel()
+        messageClearTask = nil
+        refreshFrameTask?.cancel()
+        refreshFrameTask = nil
+        apps = []
+        isLoading = false
+        lastMessage = nil
+    }
+
     func requestApps() {
         let conn = ConnectionManager.shared
         guard conn.isConnected else {

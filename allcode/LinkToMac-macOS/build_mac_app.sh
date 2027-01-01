@@ -27,27 +27,36 @@ chmod +x "$MACOS_DIR/LinkToMac"
 
 # 1b. Inject public Firebase client config from google-services.json (avoids hardcoding keys in Swift)
 GS_JSON="$REPO_ROOT/allcode/LinkToMac-Android/app/google-services.json"
-if [ -f "$GS_JSON" ] && command -v python3 &>/dev/null; then
-    python3 - "$GS_JSON" "$CONTENTS_DIR/Info.plist" <<'PY'
+if [ ! -f "$GS_JSON" ]; then
+    echo "ERROR: Missing $GS_JSON — cannot inject Firebase config." >&2
+    exit 1
+fi
+python3 - "$GS_JSON" "$CONTENTS_DIR/Info.plist" <<'PY'
 import json, plistlib, sys
 gs_path, plist_path = sys.argv[1], sys.argv[2]
 gs = json.load(open(gs_path))
 project_id = gs.get("project_info", {}).get("project_id", "linktomac")
+clients = gs.get("client", [])
+# Prefer com.linktomac.android explicitly over any legacy package entry.
+ordered = sorted(
+    clients,
+    key=lambda c: 0 if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == "com.linktomac.android" else 1
+)
 api_key = ""
-for c in gs.get("client", []):
+for c in ordered:
     keys = c.get("api_key", [])
     if keys and keys[0].get("current_key"):
         api_key = keys[0]["current_key"]
         break
+if not api_key:
+    raise SystemExit("ERROR: No Firebase api_key found in google-services.json")
 with open(plist_path, "rb") as f:
     pl = plistlib.load(f)
 pl["FirebaseProjectID"] = project_id
-if api_key:
-    pl["FirebaseWebAPIKey"] = api_key
+pl["FirebaseWebAPIKey"] = api_key
 with open(plist_path, "wb") as f:
     plistlib.dump(pl, f)
 PY
-fi
 
 # 2. Bundle App Icon
 if [ -f "AppIcon.icns" ]; then

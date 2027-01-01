@@ -33,6 +33,8 @@ object ClipboardHistoryStore {
     private const val MAX_ITEMS = 30
     private const val IMAGE_DIR_NAME = "clipboard_images"
     private const val MAX_IMAGE_BYTES = 1_500_000
+    private const val MAX_IMAGE_BASE64_CHARS = 2_100_000
+    private const val MAX_PERSISTED_CONTENT_CHARS = 65_536
 
     private val lock = Any()
     private var loaded = false
@@ -68,16 +70,27 @@ object ClipboardHistoryStore {
         ensureLoadedLocked(appCtx)
 
         val id = UUID.randomUUID().toString()
-        val resolvedBytes = imageBytes ?: imageBase64?.let { decodeBase64Safe(it) }
+        val resolvedBytes = imageBytes ?: imageBase64?.takeIf { it.length <= MAX_IMAGE_BASE64_CHARS }?.let { decodeBase64Safe(it) }
         val savedImagePath = if (kind == "image" && resolvedBytes != null && resolvedBytes.isNotEmpty() && resolvedBytes.size <= MAX_IMAGE_BYTES) {
             writeImageToCache(appCtx, id, resolvedBytes)
         } else {
             null
         }
+        if (kind == "image" && savedImagePath == null) {
+            return AndroidClipboardItem(
+                id = id,
+                content = content.take(MAX_PERSISTED_CONTENT_CHARS),
+                isUrl = isUrl,
+                kind = kind,
+                source = source,
+                timestamp = System.currentTimeMillis(),
+                imagePath = null
+            )
+        }
 
         val entry = AndroidClipboardItem(
             id = id,
-            content = content,
+            content = content.take(MAX_PERSISTED_CONTENT_CHARS),
             isUrl = isUrl,
             kind = kind,
             source = source,
@@ -171,21 +184,26 @@ object ClipboardHistoryStore {
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
 
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
         return try {
-            resolver.openOutputStream(uri)?.use { out ->
-                out.write(bytes)
-                out.flush()
-            } ?: throw IllegalStateException("Could not open MediaStore output stream")
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: throw IllegalStateException("Could not open MediaStore output stream")
 
-            val publishValues = ContentValues().apply {
-                put(MediaStore.Images.Media.IS_PENDING, 0)
+                val publishValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, publishValues, null, null)
+                uri
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed saving image to gallery: ${e.message}")
+                runCatching { resolver.delete(uri, null, null) }
+                null
             }
-            resolver.update(uri, publishValues, null, null)
-            uri
         } catch (e: Exception) {
-            Log.w(TAG, "Failed saving image to gallery: ${e.message}")
-            runCatching { resolver.delete(uri, null, null) }
+            Log.w(TAG, "Failed inserting image into MediaStore: ${e.message}")
             null
         }
     }

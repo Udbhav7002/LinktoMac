@@ -144,10 +144,17 @@ final class OnboardingStore: ObservableObject {
         AuthSessionManager.shared.syncUserAndDevice(isNewLogin: false)
     }
 
+    private var deviceNameSyncTask: Task<Void, Never>?
+
     func setDeviceName(_ raw: String) {
         deviceDisplayName = String(raw.prefix(40))
         UserDefaults.standard.set(effectiveMacName, forKey: Keys.deviceName)
-        AuthSessionManager.shared.syncUserAndDevice(isNewLogin: false)
+        deviceNameSyncTask?.cancel()
+        deviceNameSyncTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            AuthSessionManager.shared.syncUserAndDevice(isNewLogin: false)
+        }
     }
 
     func markCompleted() {

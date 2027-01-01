@@ -642,6 +642,13 @@ final class MirrorPopOutController: NSObject, ObservableObject, NSWindowDelegate
         ))
     }
 
+    func refreshForActiveDevice() {
+        rotationSteps = 0
+        if let existing = window {
+            existing.title = windowTitle(for: ConnectionManager.shared)
+        }
+    }
+
     func popOut() {
         let conn = ConnectionManager.shared
         if let existing = window {

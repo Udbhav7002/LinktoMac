@@ -96,12 +96,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : ComponentActivity() {
 
     private var requestScreenCapture: (() -> Unit)? = null
+    private var screenCaptureInFlight = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         LanguageManager.applySavedLanguage(this)
         CloudSessionSync.get(this).initialize()
-        startForegroundService(Intent(this, LinkConnectionService::class.java))
+        try {
+            startForegroundService(Intent(this, LinkConnectionService::class.java))
+        } catch (e: Exception) {
+            Log.w("MainActivity", "Deferred service start: ${e.message}")
+        }
         cleanupStaleShareCache()
         handleIncomingShareIntent(intent)
         enableEdgeToEdge()
@@ -126,13 +131,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun maybeRequestScreenCapture() {
+        if (screenCaptureInFlight) return
+        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return
         val cloudPending = CloudSessionSync.get(this).shouldRequestScreenCapture()
         val localPending = ScreenCameraStreamer.pendingLocalProjectionRequest
         if (!cloudPending && !localPending) return
+        screenCaptureInFlight = true
         if (localPending) ScreenCameraStreamer.pendingLocalProjectionRequest = false
         try {
             requestScreenCapture?.invoke()
         } catch (e: Exception) {
+            screenCaptureInFlight = false
             Log.w("MainActivity", "Screen capture request failed: ${e.message}")
         }
     }
@@ -206,11 +215,16 @@ class MainActivity : ComponentActivity() {
             cloudSync.syncCurrentState(isNewLogin = false)
         }
 
+        val deviceNameSyncJob = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
         fun saveDeviceName(raw: String) {
             val sanitized = OnboardingStateMachine.sanitizeDeviceName(raw, defaultModelName)
             deviceName = raw
             prefs.edit().putString("device_display_name", sanitized).apply()
-            cloudSync.syncCurrentState(isNewLogin = false)
+            deviceNameSyncJob.value?.cancel()
+            deviceNameSyncJob.value = coroutineScope.launch {
+                delay(800)
+                cloudSync.syncCurrentState(isNewLogin = false)
+            }
         }
 
         LaunchedEffect(isSignedIn, onboardingCompleted) {
@@ -229,10 +243,15 @@ class MainActivity : ComponentActivity() {
         val projectionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
+            screenCaptureInFlight = false
             if (result.resultCode == RESULT_OK && result.data != null) {
                 try {
                     if (Build.VERSION.SDK_INT >= 34) {
-                        LinkConnectionService.instance?.beginMediaProjectionForeground()
+                        val ok = LinkConnectionService.instance?.beginMediaProjectionForeground() ?: false
+                        if (!ok) {
+                            LinkConnectionService.statusMessage = StatusCatalog.S.SCREEN_APPROVAL_NEEDED
+                            return@rememberLauncherForActivityResult
+                        }
                     }
                     val manager = getSystemService(MEDIA_PROJECTION_SERVICE)
                         as android.media.projection.MediaProjectionManager
@@ -245,7 +264,7 @@ class MainActivity : ComponentActivity() {
                     }
                 } catch (e: Exception) {
                     Log.w("MainActivity", "Screen capture setup failed: ${e.message}")
-                    LinkConnectionService.statusMessage = "Screen capture setup failed"
+                    LinkConnectionService.statusMessage = StatusCatalog.S.REMOTE_VIDEO_FAILED
                 }
             } else {
                 CloudSessionSync.get(applicationContext).pendingRemoteVideo = false
@@ -421,11 +440,18 @@ class MainActivity : ComponentActivity() {
                         ClipboardHistoryStore.getItems(applicationContext)
                     }
                 }
-                if (cloudSync.shouldRequestScreenCapture() ||
-                    ScreenCameraStreamer.pendingLocalProjectionRequest
+                if (!screenCaptureInFlight &&
+                    lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
+                    (cloudSync.shouldRequestScreenCapture() || ScreenCameraStreamer.pendingLocalProjectionRequest)
                 ) {
+                    screenCaptureInFlight = true
                     ScreenCameraStreamer.pendingLocalProjectionRequest = false
-                    requestScreenCapture?.invoke()
+                    try {
+                        requestScreenCapture?.invoke()
+                    } catch (e: Exception) {
+                        screenCaptureInFlight = false
+                        Log.w("MainActivity", "Screen capture launch failed: ${e.message}")
+                    }
                 }
                 pollCount++
                 delay(1_000)
@@ -512,7 +538,12 @@ class MainActivity : ComponentActivity() {
                     }
                     qrLauncher.launch(options)
                 },
-                onConnectDiscovered = { host, port, name -> connect(host, port, name = name) },
+                onConnectDiscovered = { host, port, name ->
+                    val savedName = prefs.getString("lastMacName", "") ?: ""
+                    val sameMac = savedName.isNotBlank() &&
+                        (name.equals(savedName, ignoreCase = true) || name.equals("LinkToMac-$savedName", ignoreCase = true))
+                    connect(host, port, token = if (sameMac) tokenInput else "", name = name)
+                },
                 onConnectUsb = { connect("127.0.0.1", 54921) },
                 onConnectManual = { address ->
                     val endpoint = EndpointParser.sanitize(address)
@@ -600,7 +631,10 @@ class MainActivity : ComponentActivity() {
                         actionFeedback = actionFeedback,
                         onConnect = { showConnect = true },
                         onConnectDiscovered = {
-                            connect(discoveredHost, discoveredPort, name = discoveredName)
+                            val savedName = prefs.getString("lastMacName", "") ?: ""
+                            val sameMac = savedName.isNotBlank() &&
+                                (discoveredName.equals(savedName, ignoreCase = true) || discoveredName.equals("LinkToMac-$savedName", ignoreCase = true))
+                            connect(discoveredHost, discoveredPort, token = if (sameMac) tokenInput else "", name = discoveredName)
                         },
                         onDisconnect = {
                             startService(Intent(this@MainActivity, LinkConnectionService::class.java).apply {
@@ -698,7 +732,10 @@ class MainActivity : ComponentActivity() {
                     qrLauncher.launch(options)
                 },
                 onConnectDiscovered = {
-                    connect(discoveredHost, discoveredPort, name = discoveredName)
+                    val savedName = prefs.getString("lastMacName", "") ?: ""
+                    val sameMac = savedName.isNotBlank() &&
+                        (discoveredName.equals(savedName, ignoreCase = true) || discoveredName.equals("LinkToMac-$savedName", ignoreCase = true))
+                    connect(discoveredHost, discoveredPort, token = if (sameMac) tokenInput else "", name = discoveredName)
                 },
                 onConnectUsb = { connect("127.0.0.1", 54921) },
                 onManual = {
@@ -1924,7 +1961,12 @@ class MainActivity : ComponentActivity() {
 
                 LinkConnectionService.runWhenAuthenticated {
                     try {
-                        FilePhotosBridge.streamFileToMac(tempFile.absolutePath, fileName, "true")
+                        FilePhotosBridge.streamFileToMac(
+                            tempFile.absolutePath,
+                            fileName,
+                            "true",
+                            allowInternalCache = true
+                        )
                     } finally {
                         runCatching { tempFile.delete() }
                     }

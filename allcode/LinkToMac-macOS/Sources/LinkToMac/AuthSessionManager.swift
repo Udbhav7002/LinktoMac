@@ -33,8 +33,13 @@ final class AuthSessionManager: ObservableObject {
     private var idToken: String = ""
     private var refreshToken: String = ""
     private var oauthListener: NWListener?
+    private var oauthConnections: [NWConnection] = []
+    private var oauthBuffers: [ObjectIdentifier: Data] = [:]
     private var oauthStateNonce: String?
     private var oauthTimeoutTask: Task<Void, Never>?
+    private var idTokenExpiresAt: Date = .distantPast
+    private var refreshTask: Task<Bool, Never>?
+    private var isDeletingAccount = false
 
     private let keychainService = "com.linktomac.mac.auth"
     private let keychainAccount = "firebase_session"
@@ -54,7 +59,7 @@ final class AuthSessionManager: ObservableObject {
     }
 
     private var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.64"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.65"
     }
 
     private init() {
@@ -109,8 +114,9 @@ final class AuthSessionManager: ObservableObject {
         self.currentUser = stored.user
         self.idToken = stored.idToken
         self.refreshToken = stored.refreshToken
+        self.idTokenExpiresAt = .distantPast
         Task {
-            await refreshTokenIfPossible()
+            _ = await ensureFreshIdToken(forceRefresh: true)
             if self.isSignedIn {
                 self.syncUserAndDevice(isNewLogin: false)
                 await self.fetchAccountDevices()
@@ -135,7 +141,10 @@ final class AuthSessionManager: ObservableObject {
         oauthStateNonce = nonce
 
         do {
-            let listener = try NWListener(using: .tcp, on: .any)
+            // Bind strictly to IPv4 loopback (127.0.0.1) so LAN hosts cannot hit the OAuth callback.
+            let params = NWParameters.tcp
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+            let listener = try NWListener(using: params)
             listener.newConnectionHandler = { [weak self] conn in
                 Task { @MainActor in
                     self?.handleOAuthConnection(conn)
@@ -143,11 +152,11 @@ final class AuthSessionManager: ObservableObject {
             }
             listener.stateUpdateHandler = { [weak self] state in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.oauthListener === listener else { return }
                     switch state {
                     case .ready:
                         if let port = listener.port?.rawValue,
-                           let url = URL(string: "http://localhost:\(port)/login?state=\(nonce)") {
+                           let url = URL(string: "http://127.0.0.1:\(port)/login?state=\(nonce)") {
                             NSWorkspace.shared.open(url)
                         }
                     case .failed(let err):
@@ -185,46 +194,107 @@ final class AuthSessionManager: ObservableObject {
     private func stopOAuthListener() {
         oauthTimeoutTask?.cancel()
         oauthTimeoutTask = nil
+        let oldConns = oauthConnections
+        oauthConnections.removeAll()
+        oauthBuffers.removeAll()
+        oldConns.forEach { $0.cancel() }
         oauthListener?.cancel()
         oauthListener = nil
         oauthStateNonce = nil
     }
 
     private func handleOAuthConnection(_ conn: NWConnection) {
+        let key = ObjectIdentifier(conn)
+        oauthConnections.append(conn)
+        oauthBuffers[key] = Data()
         conn.start(queue: .main)
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
-            guard let self, let data, let request = String(data: data, encoding: .utf8) else {
-                conn.cancel()
-                return
-            }
-            Task { @MainActor in
-                let firstLine = request.components(separatedBy: "\r\n").first ?? ""
-                let parts = firstLine.split(separator: " ")
-                let method = parts.first.map(String.init) ?? "GET"
-                let path = parts.dropFirst().first.map(String.init) ?? "/"
+        readOAuthChunk(conn, key: key)
+    }
 
-                if method == "GET" && path.hasPrefix("/login") {
-                    let html = self.googlePopupHTML(state: self.oauthStateNonce ?? "")
-                    self.sendHTTP(conn, status: "200 OK", contentType: "text/html; charset=utf-8", body: html)
-                } else if method == "POST" && path == "/callback" {
-                    let bodyStr = request.components(separatedBy: "\r\n\r\n").dropFirst().joined(separator: "\r\n\r\n")
-                    guard let bodyData = bodyStr.data(using: .utf8),
-                          let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any],
-                          let state = json["state"] as? String,
-                          state == self.oauthStateNonce,
-                          let token = json["idToken"] as? String,
-                          !token.isEmpty else {
-                        self.sendHTTP(conn, status: "400 Bad Request", contentType: "application/json", body: #"{"ok":false}"#)
+    private func readOAuthChunk(_ conn: NWConnection, key: ObjectIdentifier) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+            Task { @MainActor in
+                guard let self else {
+                    conn.cancel()
+                    return
+                }
+                guard self.oauthBuffers[key] != nil else {
+                    conn.cancel()
+                    return
+                }
+                if let data, !data.isEmpty {
+                    self.oauthBuffers[key, default: Data()].append(data)
+                }
+                let accumulated = self.oauthBuffers[key] ?? Data()
+                if accumulated.count > 131_072 {
+                    self.oauthBuffers.removeValue(forKey: key)
+                    self.sendHTTP(conn, status: "413 Payload Too Large", contentType: "text/plain", body: "Too large")
+                    return
+                }
+                let sep = Data("\r\n\r\n".utf8)
+                if let headerEnd = accumulated.range(of: sep) {
+                    let headerData = accumulated[..<headerEnd.lowerBound]
+                    let bodyData = accumulated[headerEnd.upperBound...]
+                    let headerStr = String(decoding: headerData, as: UTF8.self)
+                    let contentLength = headerStr
+                        .components(separatedBy: "\r\n")
+                        .first { $0.lowercased().hasPrefix("content-length:") }
+                        .flatMap { Int($0.split(separator: ":", maxSplits: 1).last?.trimmingCharacters(in: .whitespaces) ?? "") } ?? 0
+                    if bodyData.count >= contentLength || isComplete || error != nil {
+                        self.oauthBuffers.removeValue(forKey: key)
+                        await self.dispatchOAuthRequest(conn: conn, headerStr: headerStr, bodyData: Data(bodyData.prefix(max(contentLength, bodyData.count))))
                         return
                     }
-                    let refresh = (json["refreshToken"] as? String) ?? ""
-                    self.sendHTTP(conn, status: "200 OK", contentType: "application/json", body: #"{"ok":true}"#)
-                    self.stopOAuthListener()
-                    await self.verifyAndCompleteSignIn(idToken: token, refreshToken: refresh)
-                } else {
-                    self.sendHTTP(conn, status: "404 Not Found", contentType: "text/plain", body: "Not found")
+                } else if isComplete || error != nil {
+                    self.oauthBuffers.removeValue(forKey: key)
+                    conn.cancel()
+                    return
                 }
+                self.readOAuthChunk(conn, key: key)
             }
+        }
+    }
+
+    private func dispatchOAuthRequest(conn: NWConnection, headerStr: String, bodyData: Data) async {
+        let lines = headerStr.components(separatedBy: "\r\n")
+        let firstLine = lines.first ?? ""
+        let parts = firstLine.split(separator: " ")
+        let method = parts.first.map(String.init) ?? "GET"
+        let rawPath = parts.dropFirst().first.map(String.init) ?? "/"
+        let hostHeader = lines
+            .first { $0.lowercased().hasPrefix("host:") }
+            .map { $0.split(separator: ":", maxSplits: 1).last?.trimmingCharacters(in: .whitespaces).lowercased() ?? "" } ?? ""
+        guard hostHeader.hasPrefix("127.0.0.1:") || hostHeader.hasPrefix("localhost:") else {
+            self.sendHTTP(conn, status: "403 Forbidden", contentType: "text/plain", body: "Forbidden")
+            return
+        }
+        let comps = URLComponents(string: "http://127.0.0.1\(rawPath)")
+        let path = comps?.path ?? rawPath
+
+        if method == "GET" && path == "/login" {
+            let queryState = comps?.queryItems?.first(where: { $0.name == "state" })?.value
+            guard let expected = self.oauthStateNonce, !expected.isEmpty, queryState == expected else {
+                self.sendHTTP(conn, status: "403 Forbidden", contentType: "text/plain", body: "Invalid state")
+                return
+            }
+            let html = self.googlePopupHTML(state: expected)
+            self.sendHTTP(conn, status: "200 OK", contentType: "text/html; charset=utf-8", body: html)
+        } else if method == "POST" && path == "/callback" {
+            guard let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any],
+                  let state = json["state"] as? String,
+                  let expected = self.oauthStateNonce, !expected.isEmpty,
+                  state == expected,
+                  let token = json["idToken"] as? String,
+                  !token.isEmpty else {
+                self.sendHTTP(conn, status: "400 Bad Request", contentType: "application/json", body: #"{"ok":false}"#)
+                return
+            }
+            let refresh = (json["refreshToken"] as? String) ?? ""
+            self.sendHTTP(conn, status: "200 OK", contentType: "application/json", body: #"{"ok":true}"#)
+            self.stopOAuthListener()
+            await self.verifyAndCompleteSignIn(idToken: token, refreshToken: refresh)
+        } else {
+            self.sendHTTP(conn, status: "404 Not Found", contentType: "text/plain", body: "Not found")
         }
     }
 
@@ -395,58 +465,139 @@ final class AuthSessionManager: ObservableObject {
         }
     }
 
-    private func refreshTokenIfPossible() async {
-        guard !firebaseApiKey.isEmpty, !refreshToken.isEmpty, let user = currentUser else { return }
-        guard let url = URL(string: "https://securetoken.googleapis.com/v1/token?key=\(firebaseApiKey)") else { return }
+    private func ensureFreshIdToken(forceRefresh: Bool = false) async -> Bool {
+        if !forceRefresh, !idToken.isEmpty, idTokenExpiresAt > Date().addingTimeInterval(60) {
+            return true
+        }
+        if let existing = refreshTask {
+            return await existing.value
+        }
+        let task = Task<Bool, Never> { @MainActor in
+            defer { self.refreshTask = nil }
+            return await self.performTokenRefresh()
+        }
+        refreshTask = task
+        return await task.value
+    }
+
+    private func performTokenRefresh() async -> Bool {
+        guard !firebaseApiKey.isEmpty, !refreshToken.isEmpty, let user = currentUser else { return false }
+        let expectedUid = user.uid
+        guard let url = URL(string: "https://securetoken.googleapis.com/v1/token?key=\(firebaseApiKey)") else { return false }
+        var formAllowed = CharacterSet.alphanumerics
+        formAllowed.insert(charactersIn: "-._~")
+        let encodedRefresh = refreshToken.addingPercentEncoding(withAllowedCharacters: formAllowed) ?? refreshToken
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.httpBody = "grant_type=refresh_token&refresh_token=\(refreshToken)".data(using: .utf8)
+        req.httpBody = "grant_type=refresh_token&refresh_token=\(encodedRefresh)".data(using: .utf8)
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse, http.statusCode == 200,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let newId = json["id_token"] as? String else {
-            return
+              let http = resp as? HTTPURLResponse else {
+            return false
         }
+        // Abort if sign-out / account-switch happened while refresh was in flight.
+        guard self.currentUser?.uid == expectedUid else { return false }
+        let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        if http.statusCode != 200 {
+            let errMsg = ((json["error"] as? [String: Any])?["message"] as? String ?? "").uppercased()
+            if errMsg.contains("TOKEN_EXPIRED") || errMsg.contains("INVALID_REFRESH_TOKEN") || errMsg.contains("USER_DISABLED") || errMsg.contains("USER_NOT_FOUND") {
+                self.signOut()
+            }
+            return false
+        }
+        guard let newId = json["id_token"] as? String, !newId.isEmpty else { return false }
         let newRefresh = (json["refresh_token"] as? String) ?? refreshToken
+        let expiresIn = Double((json["expires_in"] as? String) ?? "3600") ?? 3600
         self.idToken = newId
         self.refreshToken = newRefresh
+        self.idTokenExpiresAt = Date().addingTimeInterval(expiresIn)
         self.saveSession(StoredSession(user: user, idToken: newId, refreshToken: newRefresh))
+        return true
     }
 
     // MARK: - Sign Out & Account Deletion
 
     func signOut() {
-        logEvent("logout")
+        let oldUid = currentUser?.uid
+        let oldToken = idToken
         stopOAuthListener()
-        ConnectionManager.shared.stopServer()
+        // Snapshot token before clearing so deactivation/logout actually authenticates.
+        if let uid = oldUid, !oldToken.isEmpty {
+            let nowIso = ISO8601DateFormatter().string(from: Date())
+            let base = "https://firestore.googleapis.com/v1/projects/\(firebaseProjectId)/databases/(default)/documents"
+            let relayFields: [String: Any] = [
+                "active": ["booleanValue": false],
+                "controlHost": ["stringValue": ""],
+                "videoHost": ["stringValue": ""],
+                "token": ["stringValue": ""],
+                "updatedAt": ["timestampValue": nowIso],
+            ]
+            let masks = relayFields.keys.map { "updateMask.fieldPaths=\($0)" }.joined(separator: "&")
+            let statFields: [String: Any] = [
+                "uid": ["stringValue": uid],
+                "deviceId": ["stringValue": OnboardingStore.shared.deviceId],
+                "platform": ["stringValue": "macos"],
+                "appVersion": ["stringValue": appVersion],
+                "event": ["stringValue": "logout"],
+                "createdAt": ["timestampValue": nowIso],
+            ]
+            Task {
+                await patchFirestore(urlString: "\(base)/users/\(uid)/sessions/current?\(masks)", fields: relayFields, tokenOverride: oldToken)
+                _ = await postFirestore(urlString: "\(base)/users/\(uid)/stats", fields: statFields, tokenOverride: oldToken)
+            }
+        }
         currentUser = nil
         accountDevices = []
         idToken = ""
         refreshToken = ""
+        idTokenExpiresAt = .distantPast
         errorMessage = ""
+        ConnectionManager.shared.stopServer()
+        ConnectionManager.shared.rotatePairingToken()
+        ClipboardSyncManager.shared.clearHistory()
+        AndroidAppsStore.shared.reset()
         clearSessionStorage()
         OnboardingStore.shared.resetForSignOut()
     }
 
     func deleteAccount() async -> String? {
-        guard let user = currentUser, !idToken.isEmpty, !firebaseApiKey.isEmpty else {
+        guard currentUser != nil, !idToken.isEmpty, !firebaseApiKey.isEmpty else {
             return "No signed-in account."
         }
-        await refreshTokenIfPossible()
-        let base = "https://firestore.googleapis.com/v1/projects/\(firebaseProjectId)/databases/(default)/documents"
-        // Best-effort delete user document and current device doc before deleting Auth account.
-        for path in [
-            "users/\(user.uid)/devices/\(OnboardingStore.shared.deviceId)",
-            "users/\(user.uid)/sessions/current",
-            "users/\(user.uid)"
-        ] {
-            if let url = URL(string: "\(base)/\(path)") {
-                var req = URLRequest(url: url)
-                req.httpMethod = "DELETE"
-                req.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
-                _ = try? await URLSession.shared.data(for: req)
+        _ = await ensureFreshIdToken(forceRefresh: true)
+        guard let activeUser = currentUser, !idToken.isEmpty else {
+            return "No signed-in account."
+        }
+        // Check lastLoginAt via accounts:lookup before wiping Firestore so we don't destroy data on CREDENTIAL_TOO_OLD_LOGIN_AGAIN.
+        if let lookupUrl = URL(string: "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=\(firebaseApiKey)") {
+            var lookupReq = URLRequest(url: lookupUrl)
+            lookupReq.httpMethod = "POST"
+            lookupReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            lookupReq.httpBody = try? JSONSerialization.data(withJSONObject: ["idToken": idToken])
+            if let (data, resp) = try? await URLSession.shared.data(for: lookupReq),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let users = json["users"] as? [[String: Any]],
+               let lastLoginStr = users.first?["lastLoginAt"] as? String,
+               let lastLoginMs = Double(lastLoginStr) {
+                let ageSec = Date().timeIntervalSince1970 - (lastLoginMs / 1000.0)
+                if ageSec > 240 {
+                    return "Please sign out and sign back in, then try deleting again."
+                }
             }
+        }
+        isDeletingAccount = true
+        defer { isDeletingAccount = false }
+        let base = "https://firestore.googleapis.com/v1/projects/\(firebaseProjectId)/databases/(default)/documents"
+        // Delete subcollections (devices, stats, sessions) and user profile before Auth deletion.
+        for sub in ["devices", "sessions", "stats"] {
+            await deleteFirestoreCollection(urlString: "\(base)/users/\(activeUser.uid)/\(sub)")
+        }
+        if let url = URL(string: "\(base)/users/\(activeUser.uid)") {
+            var req = URLRequest(url: url)
+            req.httpMethod = "DELETE"
+            req.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+            _ = try? await URLSession.shared.data(for: req)
         }
         guard let delUrl = URL(string: "https://identitytoolkit.googleapis.com/v1/accounts:delete?key=\(firebaseApiKey)") else {
             return "Invalid auth endpoint."
@@ -461,17 +612,43 @@ final class AuthSessionManager: ObservableObject {
             if let errObj = json["error"] as? [String: Any], let msg = errObj["message"] as? String {
                 return humanAuthError(msg)
             }
-            ConnectionManager.shared.stopServer()
+            // Clear session BEFORE stopServer() so Pinggy's onEndpointChanged doesn't re-create sessions/current.
             currentUser = nil
             accountDevices = []
             idToken = ""
             refreshToken = ""
+            idTokenExpiresAt = .distantPast
+            ConnectionManager.shared.stopServer()
+            ConnectionManager.shared.rotatePairingToken()
+            ClipboardSyncManager.shared.clearHistory()
+            AndroidAppsStore.shared.reset()
             clearSessionStorage()
             OnboardingStore.shared.resetForSignOut()
             OnboardingStore.shared.step = .welcome
             return nil
         } catch {
             return error.localizedDescription
+        }
+    }
+
+    private func deleteFirestoreCollection(urlString: String) async {
+        guard let url = URL(string: urlString) else { return }
+        var listReq = URLRequest(url: url)
+        listReq.httpMethod = "GET"
+        listReq.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, resp) = try? await URLSession.shared.data(for: listReq),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let docs = json["documents"] as? [[String: Any]] else {
+            return
+        }
+        for doc in docs {
+            guard let name = doc["name"] as? String,
+                  let delUrl = URL(string: "https://firestore.googleapis.com/v1/\(name)") else { continue }
+            var delReq = URLRequest(url: delUrl)
+            delReq.httpMethod = "DELETE"
+            delReq.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+            _ = try? await URLSession.shared.data(for: delReq)
         }
     }
 
@@ -524,12 +701,19 @@ final class AuthSessionManager: ObservableObject {
 
     func fetchAccountDevices() async {
         guard let user = currentUser, !idToken.isEmpty else { return }
+        _ = await ensureFreshIdToken(forceRefresh: false)
+        guard !idToken.isEmpty else { return }
         let urlString = "https://firestore.googleapis.com/v1/projects/\(firebaseProjectId)/databases/(default)/documents/users/\(user.uid)/devices"
         guard let url = URL(string: urlString) else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+        var result = try? await URLSession.shared.data(for: req)
+        if let http = result?.1 as? HTTPURLResponse, http.statusCode == 401, await ensureFreshIdToken(forceRefresh: true) {
+            req.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+            result = try? await URLSession.shared.data(for: req)
+        }
+        guard let (data, resp) = result,
               let http = resp as? HTTPURLResponse, http.statusCode == 200,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let docs = json["documents"] as? [[String: Any]] else {
@@ -558,7 +742,7 @@ final class AuthSessionManager: ObservableObject {
     }
 
     func publishRelaySession(active: Bool, host: String?, port: Int?, token: String) {
-        guard let user = currentUser, !idToken.isEmpty else { return }
+        guard !isDeletingAccount, let user = currentUser, !idToken.isEmpty else { return }
         let nowIso = ISO8601DateFormatter().string(from: Date())
         let base = "https://firestore.googleapis.com/v1/projects/\(firebaseProjectId)/databases/(default)/documents"
         let relayHost = host ?? ""
@@ -599,7 +783,7 @@ final class AuthSessionManager: ObservableObject {
         guard let user = currentUser, !idToken.isEmpty else { return "Please sign in first." }
         guard (1...5).contains(rating) else { return "Choose a rating from 1 to 5." }
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count <= 2000 else { return "Feedback must be 2,000 characters or fewer." }
+        guard trimmed.utf8.count <= 2000 else { return "Feedback must be 2,000 bytes or fewer." }
         let nowIso = ISO8601DateFormatter().string(from: Date())
         let url = "https://firestore.googleapis.com/v1/projects/\(firebaseProjectId)/databases/(default)/documents/feedback"
         var fields: [String: Any] = [
@@ -618,26 +802,53 @@ final class AuthSessionManager: ObservableObject {
         return ok ? nil : "Couldn't send feedback right now."
     }
 
-    private func patchFirestore(urlString: String, fields: [String: Any]) async {
+    private func patchFirestore(urlString: String, fields: [String: Any], tokenOverride: String? = nil) async {
         guard let url = URL(string: urlString) else { return }
+        if tokenOverride == nil {
+            _ = await ensureFreshIdToken(forceRefresh: false)
+        }
+        let bearer = tokenOverride ?? idToken
+        guard !bearer.isEmpty else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "PATCH"
-        req.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["fields": fields])
-        _ = try? await URLSession.shared.data(for: req)
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse else { return }
+        if http.statusCode == 401 && tokenOverride == nil {
+            let refreshed = await ensureFreshIdToken(forceRefresh: true)
+            if refreshed {
+                req.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+                _ = try? await URLSession.shared.data(for: req)
+            }
+        }
     }
 
     @discardableResult
-    private func postFirestore(urlString: String, fields: [String: Any]) async -> Bool {
+    private func postFirestore(urlString: String, fields: [String: Any], tokenOverride: String? = nil) async -> Bool {
         guard let url = URL(string: urlString) else { return false }
+        if tokenOverride == nil {
+            _ = await ensureFreshIdToken(forceRefresh: false)
+        }
+        let bearer = tokenOverride ?? idToken
+        guard !bearer.isEmpty else { return false }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
-        req.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["fields": fields])
         guard let (_, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse else { return false }
+        if http.statusCode == 401 && tokenOverride == nil {
+            let refreshed = await ensureFreshIdToken(forceRefresh: true)
+            if refreshed {
+                req.setValue("Bearer \(idToken)", forHTTPHeaderField: "Authorization")
+                guard let (_, retryResp) = try? await URLSession.shared.data(for: req),
+                      let retryHttp = retryResp as? HTTPURLResponse else { return false }
+                return (200...299).contains(retryHttp.statusCode)
+            }
+        }
         return (200...299).contains(http.statusCode)
     }
 

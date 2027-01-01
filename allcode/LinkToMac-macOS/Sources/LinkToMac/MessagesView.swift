@@ -52,6 +52,11 @@ struct MessagesWorkspaceView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(LinkTheme.canvas)
+        .onChange(of: conn.activeSessionId) { _ in
+            selectedThreadId = nil
+            composerAddress = ""
+            pendingFailedDraft = nil
+        }
         .onChange(of: conn.lastFailedSms) { failed in
             guard let failed else { return }
             let activeAddress = currentThread?.address ?? composerAddress
@@ -71,6 +76,10 @@ struct MessagesWorkspaceView: View {
         }
         .onAppear {
             consumePendingRecipient()
+            if let failed = conn.lastFailedSms {
+                pendingFailedDraft = failed
+                conn.lastFailedSms = nil
+            }
         }
         .onChange(of: nav.pendingMessageRecipient) { _ in
             consumePendingRecipient()

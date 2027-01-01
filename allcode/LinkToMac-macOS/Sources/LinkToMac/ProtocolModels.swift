@@ -172,6 +172,7 @@ enum WireFramer {
     }
 
     static func packFrame(type: WireFrameType, payload: Data) -> Data {
+        precondition(payload.count <= 16 * 1024 * 1024, "Wire frame exceeds 16 MB limit")
         var lengthBE = UInt32(payload.count).bigEndian
         var header = Data(bytes: &lengthBE, count: 4)
         header.append(type.rawValue)

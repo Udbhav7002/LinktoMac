@@ -365,35 +365,40 @@ class LinkNotificationService : NotificationListenerService() {
     }
 
     private fun extractLatestMessagingText(extras: Bundle, title: String): String? {
-        val rawMessages: Array<out Parcelable>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            extras.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-        }
-        if (rawMessages.isNullOrEmpty()) return null
+        return try {
+            val rawMessages: Array<out Parcelable>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                extras.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            }
+            if (rawMessages.isNullOrEmpty()) return null
 
-        val latest = rawMessages.mapNotNull { it as? Bundle }
-            .lastOrNull { !it.getCharSequence("text")?.toString().isNullOrBlank() }
-            ?: return null
+            val latest = rawMessages.mapNotNull { it as? Bundle }
+                .lastOrNull { !it.getCharSequence("text")?.toString().isNullOrBlank() }
+                ?: return null
 
-        val messageText = latest.getCharSequence("text")?.toString()?.trim()
-            ?.takeIf { it.isNotEmpty() } ?: return null
-        val senderPerson = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            latest.getParcelable("sender_person", Person::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            latest.getParcelable("sender_person") as? Person
-        }
-        val sender = senderPerson?.name?.toString()?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: latest.getCharSequence("sender")?.toString()?.trim()
+            val messageText = latest.getCharSequence("text")?.toString()?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: return null
+            val senderPerson = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                latest.getParcelable("sender_person", Person::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                latest.getParcelable("sender_person") as? Person
+            }
+            val sender = senderPerson?.name?.toString()?.trim()
                 ?.takeIf { it.isNotEmpty() }
+                ?: latest.getCharSequence("sender")?.toString()?.trim()
+                    ?.takeIf { it.isNotEmpty() }
 
-        return if (sender != null && !sender.equals(title, ignoreCase = true)) {
-            "$sender: $messageText"
-        } else {
-            messageText
+            if (sender != null && !sender.equals(title, ignoreCase = true)) {
+                "$sender: $messageText"
+            } else {
+                messageText
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Malformed messaging notification extras: ${e.message}")
+            null
         }
     }
 
@@ -561,7 +566,11 @@ class LinkNotificationService : NotificationListenerService() {
                 android.util.Log.w(TAG, "Previous media callback unregister failed: ${e.message}")
             }
         }
-        applyMediaState(selected?.metadata, selected?.playbackState)
+        if (activeMediaController != null) {
+            applyMediaState(activeMediaController?.metadata, activeMediaController?.playbackState)
+        } else {
+            applyMediaState(null, null)
+        }
     }
 
     private fun updateActiveMediaSession() {

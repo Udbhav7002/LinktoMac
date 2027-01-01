@@ -169,6 +169,20 @@ object StatusCatalog {
         // ---- Restricted-setting popup (matrix §0.3, sideloaded apps) ---
         const val RESTRICTED_SETTING_HINT =
             "Android blocked this for sideloaded apps — open Settings → Apps → LinkToMac, tap the More menu (⋮), then Allow restricted settings"
+
+        // ---- Pairing / account rejection messages ----------------------
+        const val PAIR_ACCOUNT_MISMATCH =
+            "Sign in with the same Google account on your Mac and phone to pair."
+        const val PAIR_MAC_NOT_READY =
+            "Finish signing in on your Mac first, then tap Pair."
+        const val PAIR_COOLDOWN =
+            "Pairing was recently declined on your Mac. Try again in a few minutes."
+        const val PAIR_DECLINED =
+            "Pairing request was declined on your Mac."
+        const val HELLO_ACCOUNT_MISMATCH =
+            "This Mac is signed in to a different Google account."
+        const val HELLO_TOKEN_MISMATCH =
+            "This Mac doesn't match the saved pairing. Pair it again with its QR code."
     }
 
     /** The closed display vocabulary — every friendlyStatus output is in here. */
@@ -191,7 +205,9 @@ object StatusCatalog {
         S.NOTIF_CONNECTED_USB, S.NOTIF_CONNECTED_WIFI, S.NOTIF_CONNECTED_INTERNET,
         S.NOTIF_CONNECTED_GENERIC, S.NOTIF_DISCONNECTED, S.NOTIF_ACTIVE, S.NOTIF_STREAMING,
         S.USB_RSA_PROMPT, S.USB_SETUP_STEPS, S.USB_MAC_APP_DEPENDENCY,
-        S.DOCTOR_USB_OK, S.DOCTOR_USB_MISSING, S.RESTRICTED_SETTING_HINT
+        S.DOCTOR_USB_OK, S.DOCTOR_USB_MISSING, S.RESTRICTED_SETTING_HINT,
+        S.PAIR_ACCOUNT_MISMATCH, S.PAIR_MAC_NOT_READY, S.PAIR_COOLDOWN,
+        S.PAIR_DECLINED, S.HELLO_ACCOUNT_MISMATCH, S.HELLO_TOKEN_MISMATCH
     )
 
     // ------------------------------------------------------------------
@@ -230,7 +246,9 @@ object StatusCatalog {
             S.NOTIF_CONNECTED_USB, S.NOTIF_CONNECTED_WIFI, S.NOTIF_CONNECTED_INTERNET,
             S.NOTIF_CONNECTED_GENERIC, S.NOTIF_DISCONNECTED, S.NOTIF_ACTIVE, S.NOTIF_STREAMING,
             S.USB_RSA_PROMPT, S.USB_SETUP_STEPS, S.USB_MAC_APP_DEPENDENCY,
-            S.DOCTOR_USB_OK, S.DOCTOR_USB_MISSING, S.RESTRICTED_SETTING_HINT
+            S.DOCTOR_USB_OK, S.DOCTOR_USB_MISSING, S.RESTRICTED_SETTING_HINT,
+            S.PAIR_ACCOUNT_MISMATCH, S.PAIR_MAC_NOT_READY, S.PAIR_COOLDOWN,
+            S.PAIR_DECLINED, S.HELLO_ACCOUNT_MISMATCH, S.HELLO_TOKEN_MISMATCH
             -> return raw
         }
 

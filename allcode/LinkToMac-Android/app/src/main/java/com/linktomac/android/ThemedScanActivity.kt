@@ -1,7 +1,10 @@
 package com.linktomac.android
 
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ImageButton
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.journeyapps.barcodescanner.CaptureActivity
 import com.journeyapps.barcodescanner.DecoratedBarcodeView
 
@@ -29,9 +32,34 @@ class ThemedScanActivity : CaptureActivity() {
         // this version (4.3.0 has no setFrameColor / corner-bracket API).
         barcodeView.viewFinder?.setLaserVisibility(false)
 
-        findViewById<ImageButton>(R.id.close_button).setOnClickListener { finish() }
+        val closeBtn = findViewById<ImageButton>(R.id.close_button)
+        closeBtn.setOnClickListener { finish() }
 
         val torch = findViewById<ImageButton>(R.id.torch_button)
+        val prompt = findViewById<View>(R.id.prompt_text)
+        val closeBaseTop = (closeBtn.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin ?: 0
+        val closeBaseLeft = (closeBtn.layoutParams as? ViewGroup.MarginLayoutParams)?.leftMargin ?: 0
+        val torchBaseTop = (torch.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin ?: 0
+        val torchBaseRight = (torch.layoutParams as? ViewGroup.MarginLayoutParams)?.rightMargin ?: 0
+        val promptBaseBottom = (prompt?.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
+        ViewCompat.setOnApplyWindowInsetsListener(barcodeView.rootView) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            (closeBtn.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
+                it.topMargin = closeBaseTop + bars.top
+                it.leftMargin = closeBaseLeft + bars.left
+                closeBtn.layoutParams = it
+            }
+            (torch.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
+                it.topMargin = torchBaseTop + bars.top
+                it.rightMargin = torchBaseRight + bars.right
+                torch.layoutParams = it
+            }
+            (prompt?.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
+                it.bottomMargin = promptBaseBottom + bars.bottom
+                prompt.layoutParams = it
+            }
+            insets
+        }
         torch.setOnClickListener {
             torchOn = !torchOn
             if (torchOn) {

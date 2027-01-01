@@ -26,8 +26,8 @@ android {
         applicationId = "com.linktomac.android"
         minSdk = 29
         targetSdk = 36
-        versionCode = 167
-        versionName = "1.64"
+        versionCode = 168
+        versionName = "1.65"
     }
 
     flavorDimensions += "dist"

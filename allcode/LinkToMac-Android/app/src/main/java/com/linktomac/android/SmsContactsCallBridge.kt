@@ -252,7 +252,9 @@ object SmsContactsCallBridge {
             }
         } catch (e: SecurityException) {
             Log.w(TAG, "SMS query permission denied: ${e.message}")
-            LinkConnectionService.statusMessage = StatusCatalog.S.PERMISSION_SMS
+            if (BuildConfig.ENABLE_RESTRICTED_SMS_CALL_LOG) {
+                LinkConnectionService.statusMessage = StatusCatalog.S.PERMISSION_SMS
+            }
         } catch (e: Exception) {
             Log.w(TAG, "SMS query failed: ${e.message}")
         }
@@ -558,11 +560,7 @@ object SmsContactsCallBridge {
         }
 
         val appContext = context.applicationContext
-        val action = if (msgId.isNotEmpty()) {
-            "com.linktomac.android.SMS_SENT.$msgId"
-        } else {
-            "com.linktomac.android.SMS_SENT.${UUID.randomUUID()}"
-        }
+        val action = "com.linktomac.android.SMS_SENT.${UUID.randomUUID()}"
 
         val divided = try {
             smsManager.divideMessage(body)
@@ -680,7 +678,11 @@ object SmsContactsCallBridge {
                 "ANSWER" -> tm.acceptRingingCall()
                 "DECLINE", "END" -> tm.endCall()
                 "DECLINE_WITH_SMS" -> {
-                    tm.endCall()
+                    val ended = tm.endCall()
+                    if (!ended) {
+                        Log.w(TAG, "DECLINE_WITH_SMS: endCall returned false; skipping SMS reply")
+                        return
+                    }
                     val target = number.trim()
                     if (target.isEmpty() || target == "Cellular Call" || target == "Unknown") {
                         Log.w(TAG, "Skipping decline-with-SMS: no valid caller number ('$target')")

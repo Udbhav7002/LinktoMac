@@ -1551,7 +1551,9 @@ struct PhotosWorkspaceView: View {
                                     loadMorePhotos()
                                 }
                                 .onAppear {
-                                    loadMorePhotos()
+                                    if !noMoreItemsHint {
+                                        loadMorePhotos()
+                                    }
                                 }
                             } else if noMoreItemsHint || !uniqueRemotePhotos.isEmpty {
                                 Text("All \(uniqueRemotePhotos.count) loaded items shown.")
@@ -1573,6 +1575,9 @@ struct PhotosWorkspaceView: View {
             }
         }
         .onChange(of: mediaFilter) { _ in
+            loadMoreTask?.cancel()
+            loadMoreTask = nil
+            isLoadingMore = false
             selectedPhotoIds.removeAll()
             noMoreItemsHint = false
             if conn.isConnected {
@@ -1770,7 +1775,7 @@ private struct CachedPhotoThumbnailView: View {
     @LocalState private var decodedKey: String = ""
 
     private var cacheKey: String {
-        photo.id
+        "\(ConnectionManager.shared.activeSessionId?.uuidString ?? "none"):\(photo.id)"
     }
 
     private var displayedImage: NSImage? {

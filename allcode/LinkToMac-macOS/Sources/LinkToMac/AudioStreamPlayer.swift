@@ -29,6 +29,7 @@ final class AudioStreamPlayer: ObservableObject {
 
     private static let sampleRate: Double = 16000
     private static let maxPendingBuffers = 8
+    private static let maxFrameBytes = 65_536
 
     private let format: AVAudioFormat = AVAudioFormat(
         commonFormat: .pcmFormatFloat32,
@@ -41,10 +42,27 @@ final class AudioStreamPlayer: ObservableObject {
     private var audioConfigured = false
     private var pendingBuffers = 0
     private var generation: UInt64 = 0
+    private var configObserver: NSObjectProtocol?
 
-    private init() {}
+    private init() {
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: audioEngine,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.generation &+= 1
+                self.pendingBuffers = 0
+                if self.audioConfigured {
+                    self.playerNode.stop()
+                }
+            }
+        }
+    }
 
     func playPCMFrame(_ data: Data) {
+        guard data.count <= Self.maxFrameBytes else { return }
         let sampleCount = data.count / 2 // Safely drops an odd trailing byte.
         guard sampleCount > 0 else { return }
 
