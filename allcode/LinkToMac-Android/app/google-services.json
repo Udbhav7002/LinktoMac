@@ -59,6 +59,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "386131511747-hei9oicu5h4dl09qjfhbp50a2g6j4nq7.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.linktomac.android",
+            "certificate_hash": "352cceb6ee4cdf3baf4c1481ef2d83154d397658"
+          }
+        },
+        {
           "client_id": "386131511747-d42426v7rka5scfbk0l68mi49vvftrsa.apps.googleusercontent.com",
           "client_type": 3
         }
