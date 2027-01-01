@@ -64,7 +64,7 @@ class StatusCatalogTest {
         "Connected (Remote Relay • a.pinggy.io)",
         "Connected (USB • 127.0.0.1)",
         "Connected (Local Wi-Fi • 192.168.1.10)",
-        "Paired with Udbhav's MacBook Pro 2",
+        "Paired with Alex's MacBook Pro 2",
         "Cannot save 'invoice:final.pdf' — storage unavailable",
         "Cannot send '/storage/emulated/0/Download/secret.jpg' — file not found on the phone",
         // Legacy screen-layer raws.
@@ -225,7 +225,7 @@ class StatusCatalogTest {
         )
         assertEquals(
             StatusCatalog.S.PAIRED,
-            StatusCatalog.friendlyStatus("Paired with Udbhav's MacBook Pro 2")
+            StatusCatalog.friendlyStatus("Paired with Alex's MacBook Pro 2")
         )
         assertEquals(
             StatusCatalog.S.CABLE_DETECTED,

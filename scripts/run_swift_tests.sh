@@ -4,7 +4,7 @@
 #
 # 1. tests/swift/pinggy_parser_regression.swift — compiled against the REAL
 #    PinggyTunnelManager.swift source, so it exercises the shipping code.
-# 2. tests/adversarial_m1/test_pinggy_tunnel_adversarial.swift — black-box
+# 2. tests/swift/test_pinggy_tunnel_adversarial.swift — black-box
 #    adversarial harness for streaming/lifecycle behavior.
 set -e
 
@@ -22,4 +22,4 @@ echo "== Running parser regression tests =="
 
 echo
 echo "== Running adversarial tunnel harness =="
-swift "$REPO_ROOT/tests/adversarial_m1/test_pinggy_tunnel_adversarial.swift"
+swift "$REPO_ROOT/tests/swift/test_pinggy_tunnel_adversarial.swift"

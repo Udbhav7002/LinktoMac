@@ -40,19 +40,11 @@ runnables/
 public/downloads/
 
 
-# C++ Build
+# C++ / Legacy Build Artifacts
 *.dSYM/
-tests/adversarial_native/test_decoder_rotation
-tests/adversarial_native/test_decoder_stress
-tests/adversarial_native/test_m2_decoder_resilience_stress
-tests/adversarial_native/test_m2_renderer_rapid_flips
-tests/adversarial_native/test_resize_stress
-tests/adversarial_native/test_scroll_stress
-native-client/build/
-native-client/CMakeCache.txt
-native-client/CMakeFiles/
-native-client/Makefile
-native-client/cmake_install.cmake
+release/
+docs/bundles/
+.tools/
 
 # Logs
 *.log

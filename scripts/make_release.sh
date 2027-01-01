@@ -34,29 +34,24 @@ echo "📦 [2/4] Packaging macOS ZIP Archive..."
 ditto -c -k --keepParent "$APP_BUNDLE" "$RELEASE_DIR/LinkToMac-macOS.zip"
 
 # ------------------------------------------------------------------------------
-# 2. Build Android Companion APK
+# 2. Build Android Companion & Full APKs
 # ------------------------------------------------------------------------------
-echo "🤖 [3/4] Building Android Companion Application (LinkToMac.apk)..."
+echo "🤖 [3/4] Building Android Companion & Full APKs..."
 cd "$REPO_ROOT/allcode/LinkToMac-Android"
-./gradlew assembleRelease --no-daemon
+./gradlew assembleCompanionRelease assembleFullRelease --no-daemon
 
-APK_SRC="$REPO_ROOT/allcode/LinkToMac-Android/app/build/outputs/apk/release/app-release.apk"
-if [ ! -f "$APK_SRC" ]; then
-    APK_SRC="$REPO_ROOT/allcode/LinkToMac-Android/app/build/outputs/apk/debug/app-debug.apk"
-fi
-cp -f "$APK_SRC" "$RELEASE_DIR/LinkToMac.apk"
-
-# Sync web portal distribution files
-mkdir -p "$REPO_ROOT/public/downloads"
-cp -f "$RELEASE_DIR/LinkToMac.apk" "$REPO_ROOT/public/downloads/LinkToMac.apk"
-cp -f "$RELEASE_DIR/LinkToMac.dmg" "$REPO_ROOT/public/downloads/LinkToMac.dmg"
+COMP_APK="$REPO_ROOT/allcode/LinkToMac-Android/app/build/outputs/apk/companion/release/app-companion-release.apk"
+FULL_APK="$REPO_ROOT/allcode/LinkToMac-Android/app/build/outputs/apk/full/release/app-full-release.apk"
+cp -f "$COMP_APK" "$RELEASE_DIR/LinkToMac.apk"
+cp -f "$COMP_APK" "$RELEASE_DIR/LinkToMac-companion.apk"
+cp -f "$FULL_APK" "$RELEASE_DIR/LinkToMac-full.apk"
 
 # ------------------------------------------------------------------------------
 # 3. Cryptographic Checksums
 # ------------------------------------------------------------------------------
 echo "🔒 [4/4] Generating SHA-256 Checksums..."
 cd "$RELEASE_DIR"
-shasum -a 256 LinkToMac.dmg LinkToMac-macOS.zip LinkToMac.apk > SHA256SUMS.txt
+shasum -a 256 LinkToMac.dmg LinkToMac-macOS.zip LinkToMac.apk LinkToMac-companion.apk LinkToMac-full.apk > SHA256SUMS.txt
 
 # ------------------------------------------------------------------------------
 # 4. Write Installation Documentation
