@@ -14,11 +14,11 @@
 "onboarding.subtitle" = "Einmal verbinden, um Mitteilungen, Nachrichten, Dateien, Zwischenablage und Bildschirmsteuerung in einem privaten Arbeitsbereich zu vereinen.";
 "onboarding.getStarted" = "Loslegen";
 "onboarding.language" = "Sprache";
-"onboarding.privacy" = "Verbindungen bleiben in deinem lokalen Netzwerk. Kein Cloud-Konto und kein Tracking.";
+"onboarding.privacy" = "Lokale Medien und Dateien werden direkt zwischen deinen Geräten übertragen. Ein Konto ist für Gerätesynchronisierung, Diagnose und Feedback erforderlich.";
 "onboarding.step1.title" = "Einfaches Koppeln";
 "onboarding.step1.body" = "Scanne einen QR-Code, nutze WLAN in der Nähe oder verbinde ein USB-Kabel.";
-"onboarding.step2.title" = "Du behältst die Kontrolle";
-"onboarding.step2.body" = "Lokale Verbindungen brauchen kein Konto. Gib jedes neue Gerät auf deinem Mac frei.";
+"onboarding.step2.title" = "Erforderliche Kontosynchronisierung";
+"onboarding.step2.body" = "Melde dich einmal an, damit Geräte, Einrichtungsstatus und Statistiken verknüpft bleiben.";
 "onboarding.step3.title" = "Alles greift ineinander";
 "onboarding.step3.body" = "Übertrage Inhalte und steuere dein Smartphone, ohne zwischen Tools zu wechseln.";
 
@@ -64,3 +64,5 @@
 "pairing.request.body" = "Akzeptiere nur, wenn du diese Verbindung gestartet hast. Ein gekoppeltes Gerät kann auf aktivierte Funktionen wie Mitteilungen, Dateien und Fernsteuerung zugreifen.";
 "menu.openApp" = "LinkToMac öffnen";
 "menu.pairDevice" = "Gerät koppeln…";
+"settings.tab.account" = "Konto";
+"onboarding.stepOf" = "Schritt %d von %d";

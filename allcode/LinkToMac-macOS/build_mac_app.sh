@@ -25,6 +25,30 @@ cp ".build/release/LinkToMac" "$MACOS_DIR/LinkToMac"
 cp "Info.plist" "$CONTENTS_DIR/Info.plist"
 chmod +x "$MACOS_DIR/LinkToMac"
 
+# 1b. Inject public Firebase client config from google-services.json (avoids hardcoding keys in Swift)
+GS_JSON="$REPO_ROOT/allcode/LinkToMac-Android/app/google-services.json"
+if [ -f "$GS_JSON" ] && command -v python3 &>/dev/null; then
+    python3 - "$GS_JSON" "$CONTENTS_DIR/Info.plist" <<'PY'
+import json, plistlib, sys
+gs_path, plist_path = sys.argv[1], sys.argv[2]
+gs = json.load(open(gs_path))
+project_id = gs.get("project_info", {}).get("project_id", "linktomac")
+api_key = ""
+for c in gs.get("client", []):
+    keys = c.get("api_key", [])
+    if keys and keys[0].get("current_key"):
+        api_key = keys[0]["current_key"]
+        break
+with open(plist_path, "rb") as f:
+    pl = plistlib.load(f)
+pl["FirebaseProjectID"] = project_id
+if api_key:
+    pl["FirebaseWebAPIKey"] = api_key
+with open(plist_path, "wb") as f:
+    plistlib.dump(pl, f)
+PY
+fi
+
 # 2. Bundle App Icon
 if [ -f "AppIcon.icns" ]; then
     cp "AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"

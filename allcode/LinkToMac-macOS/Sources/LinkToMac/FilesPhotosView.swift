@@ -273,13 +273,13 @@ struct FilesWorkspaceView: View {
     @LocalState private var deleteTargets: [RemoteFileItem] = []
     @LocalState private var showDeleteConfirmation: Bool = false
 
-    private let bookmarks = [
-        ("Downloads", "/sdcard/Download"),
-        ("Camera", "/sdcard/DCIM/Camera"),
-        ("Pictures", "/sdcard/Pictures"),
-        ("Movies", "/sdcard/Movies"),
-        ("Documents", "/sdcard/Documents"),
-        ("Storage", "/sdcard"),
+    private let bookmarks: [(String, String, String)] = [
+        ("Downloads", "/sdcard/Download", "arrow.down.circle"),
+        ("Camera", "/sdcard/DCIM/Camera", "camera"),
+        ("Pictures", "/sdcard/Pictures", "photo"),
+        ("Movies", "/sdcard/Movies", "film"),
+        ("Documents", "/sdcard/Documents", "doc.text"),
+        ("Storage", "/sdcard", "internaldrive"),
     ]
 
     private var normalizedCurrentPath: String {
@@ -368,163 +368,181 @@ struct FilesWorkspaceView: View {
             }
 
             if conn.isConnected {
-                VStack(alignment: .leading, spacing: LS.s) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: LS.s) {
-                            ForEach(bookmarks, id: \.1) { name, path in
-                                bookmarkButton(name: name, path: path)
+                VStack(alignment: .leading, spacing: 10) {
+                    // Row 1: Navigation + Breadcrumb + Search + Options
+                    HStack(spacing: LS.s) {
+                        HStack(spacing: 1) {
+                            Button(action: goBack) {
+                                Image(systemName: "chevron.left")
+                                    .frame(width: 26, height: 26)
                             }
-                        }
-                    }
+                            .buttonStyle(.borderless)
+                            .disabled(backStack.isEmpty)
+                            .help("Back")
 
-                    HStack(spacing: LS.xs) {
-                        Button(action: goBack) {
-                            Image(systemName: "chevron.left")
-                        }
-                        .disabled(backStack.isEmpty)
-                        .help("Back")
-                        .accessibilityLabel("Back")
-
-                        Button(action: goForward) {
-                            Image(systemName: "chevron.right")
-                        }
-                        .disabled(forwardStack.isEmpty)
-                        .help("Forward")
-                        .accessibilityLabel("Forward")
-
-                        Button(action: openParent) {
-                            Image(systemName: "arrow.up")
-                        }
-                        .disabled(!canGoUp)
-                        .help("Parent folder")
-                        .accessibilityLabel("Parent folder")
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 2) {
-                                ForEach(Array(breadcrumbs.enumerated()), id: \.element.id) { index, segment in
-                                    if index > 0 {
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(.tertiary)
-                                    }
-                                    let isLast = index == breadcrumbs.count - 1
-                                    Button {
-                                        if !isLast {
-                                            navigate(to: segment.path)
-                                        }
-                                    } label: {
-                                        Text(segment.label)
-                                            .font(.callout.weight(isLast ? .semibold : .regular))
-                                            .foregroundStyle(isLast ? .primary : .secondary)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 3)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .background(isLast ? LinkTheme.surfaceAlt : Color.clear)
-                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                    .help(segment.path)
-                                }
+                            Button(action: goForward) {
+                                Image(systemName: "chevron.right")
+                                    .frame(width: 26, height: 26)
                             }
+                            .buttonStyle(.borderless)
+                            .disabled(forwardStack.isEmpty)
+                            .help("Forward")
+
+                            Button(action: openParent) {
+                                Image(systemName: "arrow.up")
+                                    .frame(width: 26, height: 26)
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(!canGoUp)
+                            .help("Parent folder")
                         }
-                        .padding(.horizontal, LS.xs)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, 2)
                         .background(LinkTheme.surface)
                         .clipShape(RoundedRectangle(cornerRadius: LR.control, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: LR.control, style: .continuous)
-                                .strokeBorder(LinkTheme.hairline.opacity(0.6), lineWidth: 1)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                         )
 
-                        Button {
-                            copyToPasteboard(normalizedCurrentPath)
-                            showNotice("Copied path to clipboard.", isError: false)
-                        } label: {
-                            Image(systemName: "doc.on.doc")
+                        // Breadcrumb pill with inline copy
+                        HStack(spacing: 4) {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 2) {
+                                    ForEach(Array(breadcrumbs.enumerated()), id: \.element.id) { index, segment in
+                                        if index > 0 {
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 9, weight: .semibold))
+                                                .foregroundStyle(LinkTheme.textTertiary)
+                                        }
+                                        let isLast = index == breadcrumbs.count - 1
+                                        Button {
+                                            if !isLast { navigate(to: segment.path) }
+                                        } label: {
+                                            Text(segment.label)
+                                                .font(.system(size: 12, weight: isLast ? .semibold : .regular))
+                                                .foregroundStyle(isLast ? Color.primary : Color.secondary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 3)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                        .fill(isLast ? Color.primary.opacity(0.07) : Color.clear)
+                                                )
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(segment.path)
+                                    }
+                                }
+                            }
+                            Button {
+                                copyToPasteboard(normalizedCurrentPath)
+                                showNotice("Copied path to clipboard.", isError: false)
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Copy folder path")
+                            .padding(.trailing, 4)
                         }
-                        .buttonStyle(.borderless)
-                        .help("Copy folder path")
-                        .accessibilityLabel("Copy folder path")
-                    }
+                        .padding(.horizontal, 6)
+                        .frame(height: 28)
+                        .background(LinkTheme.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: LR.control, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: LR.control, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                        )
 
-                    HStack(spacing: LS.s) {
-                        HStack(spacing: LS.xs) {
+                        // Compact Search
+                        HStack(spacing: 6) {
                             Image(systemName: "magnifyingglass")
                                 .foregroundStyle(.secondary)
-                                .font(.caption)
-                            TextField("Search folder…", text: $searchText)
+                                .font(.system(size: 11))
+                            TextField("Search…", text: $searchText)
                                 .textFieldStyle(.plain)
-                                .font(.callout)
+                                .font(.system(size: 12))
                             if !searchText.isEmpty {
                                 Button { searchText = "" } label: {
                                     Image(systemName: "xmark.circle.fill")
                                         .foregroundStyle(.secondary)
-                                        .font(.caption)
+                                        .font(.system(size: 11))
                                 }
                                 .buttonStyle(.borderless)
-                                .accessibilityLabel("Clear search")
                             }
                         }
-                        .padding(.horizontal, LS.s)
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, 8)
+                        .frame(width: 190, height: 28)
                         .background(LinkTheme.surface)
                         .clipShape(RoundedRectangle(cornerRadius: LR.control, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: LR.control, style: .continuous)
-                                .strokeBorder(LinkTheme.hairline.opacity(0.6), lineWidth: 1)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                         )
-                        .frame(minWidth: 150, maxWidth: 250)
 
-                        Picker("Sort", selection: $sortField) {
-                            ForEach(FileSortField.allCases) { field in
-                                Text(field.rawValue).tag(field)
+                        // Clean options menu (replaces duplicate sort bar & checkbox noise)
+                        Menu {
+                            Button(showHiddenFiles ? "Hide Dotfiles" : "Show Hidden Files") {
+                                showHiddenFiles.toggle()
                             }
-                        }
-                        .labelsHidden()
-                        .frame(width: 96)
-
-                        Button {
-                            sortAscending.toggle()
-                        } label: {
-                            Image(systemName: sortAscending ? "arrow.up" : "arrow.down")
-                        }
-                        .controlSize(.small)
-                        .help(sortAscending ? "Ascending order" : "Descending order")
-                        .accessibilityLabel(sortAscending ? "Sort ascending" : "Sort descending")
-
-                        Toggle("Hidden", isOn: $showHiddenFiles)
-                            .toggleStyle(.checkbox)
-                            .font(.callout)
-                            .help("Show dotfiles and hidden items")
-
-                        Spacer(minLength: LS.s)
-
-                        if !selectedPaths.isEmpty {
-                            Button("Download Selected (\(selectedDownloadableFiles.count))") {
-                                downloadSelectedFiles()
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(selectedDownloadableFiles.isEmpty)
-
-                            Button("Delete (\(selectedItems.count))", role: .destructive) {
-                                deleteTargets = selectedItems
-                                showDeleteConfirmation = true
-                            }
-                            .controlSize(.small)
-
-                            Button("Clear") {
-                                selectedPaths.removeAll()
-                            }
-                            .controlSize(.small)
-                        } else if !filteredFiles.isEmpty {
-                            Text("\(filteredFiles.count) items")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
                             Button("Select All") {
                                 selectedPaths = Set(filteredFiles.map(\.path))
                             }
-                            .controlSize(.small)
+                            .disabled(filteredFiles.isEmpty)
+                            Divider()
+                            ForEach(FileSortField.allCases) { field in
+                                Button {
+                                    if sortField == field {
+                                        sortAscending.toggle()
+                                    } else {
+                                        sortField = field
+                                        sortAscending = field == .name
+                                    }
+                                } label: {
+                                    if sortField == field {
+                                        Label("Sort by \(field.rawValue) (\(sortAscending ? "↑" : "↓"))", systemImage: "checkmark")
+                                    } else {
+                                        Text("Sort by \(field.rawValue)")
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.system(size: 14))
+                                .frame(width: 28, height: 28)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .frame(width: 28)
+                        .help("Folder options")
+                    }
+
+                    // Row 2: Clean capsule quick-places strip
+                    HStack(spacing: 8) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(bookmarks, id: \.1) { name, path, icon in
+                                    bookmarkButton(name: name, path: path, icon: icon)
+                                }
+                            }
+                        }
+                        if !selectedPaths.isEmpty {
+                            HStack(spacing: 6) {
+                                Button("Download (\(selectedDownloadableFiles.count))") {
+                                    downloadSelectedFiles()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(selectedDownloadableFiles.isEmpty)
+
+                                Button("Delete (\(selectedItems.count))", role: .destructive) {
+                                    deleteTargets = selectedItems
+                                    showDeleteConfirmation = true
+                                }
+                                .controlSize(.small)
+
+                                Button("Clear") { selectedPaths.removeAll() }
+                                    .controlSize(.small)
+                            }
                         }
                     }
 
@@ -546,7 +564,6 @@ struct FilesWorkspaceView: View {
                 .padding(.bottom, LS.m)
             }
 
-            Divider()
             fileListContent
             FilesTransferDrawer()
         }
@@ -719,53 +736,66 @@ struct FilesWorkspaceView: View {
                     .padding(.horizontal, LS.xxl)
                     .padding(.vertical, LS.s)
                     .background(LinkTheme.warning.opacity(0.08))
-                    Divider()
+                    .clipShape(RoundedRectangle(cornerRadius: LR.control, style: .continuous))
+                    .padding(.horizontal, LS.xxl)
+                    .padding(.bottom, LS.s)
                 }
-                fileColumnHeaders
-                Divider()
-                List(filteredFiles) { file in
-                    fileRow(file)
-                        .listRowInsets(EdgeInsets(top: 1, leading: LS.m, bottom: 1, trailing: LS.m))
-                }
-                .listStyle(.plain)
-                Divider()
-                HStack(spacing: LS.m) {
-                    Text("\(filteredFiles.count) items\(selectedPaths.isEmpty ? "" : " · \(selectedPaths.count) selected")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    Spacer()
-                    if !conn.isStorageAccessRestricted {
-                        Label("Full storage access", systemImage: "checkmark.circle")
-                            .font(.caption2)
-                            .foregroundStyle(LinkTheme.success)
+
+                VStack(spacing: 0) {
+                    fileColumnHeaders
+                    Divider().opacity(0.6)
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(filteredFiles.enumerated()), id: \.element.id) { index, file in
+                                fileRow(file, isAlternate: index % 2 == 1)
+                            }
+                        }
                     }
+                    Divider().opacity(0.6)
+                    HStack(spacing: LS.m) {
+                        Text("\(filteredFiles.count) items\(selectedPaths.isEmpty ? "" : " · \(selectedPaths.count) selected")")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Spacer()
+                        if !conn.isStorageAccessRestricted {
+                            HoverPill(icon: "checkmark.circle.fill", text: "Full storage access", tint: LinkTheme.success)
+                        }
+                    }
+                    .padding(.horizontal, LS.l)
+                    .padding(.vertical, 8)
+                    .background(LinkTheme.surfaceAlt.opacity(0.6))
                 }
+                .background(LinkTheme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: LR.card, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: LR.card, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.07), radius: 6, x: 0, y: 2)
                 .padding(.horizontal, LS.xxl)
-                .padding(.vertical, 6)
-                .background(LinkTheme.surfaceAlt)
+                .padding(.bottom, LS.l)
             }
         }
     }
 
     private var fileColumnHeaders: some View {
         HStack(spacing: LS.m) {
-            Spacer().frame(width: 18)
-            Spacer().frame(width: 20)
+            if !selectedPaths.isEmpty {
+                Spacer().frame(width: 18)
+            }
+            Spacer().frame(width: 24)
             columnSortButton("Name", field: .name)
                 .frame(maxWidth: .infinity, alignment: .leading)
             columnSortButton("Size", field: .size)
                 .frame(width: 82, alignment: .trailing)
             columnSortButton("Modified", field: .date)
-                .frame(width: 138, alignment: .trailing)
-            Text("Action")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 78, alignment: .trailing)
+                .frame(width: 150, alignment: .trailing)
+            Spacer().frame(width: 34)
         }
-        .padding(.horizontal, LS.m + LS.xs)
-        .padding(.vertical, 6)
-        .background(LinkTheme.surfaceAlt)
+        .padding(.horizontal, LS.l)
+        .padding(.vertical, 9)
+        .background(LinkTheme.surfaceAlt.opacity(0.6))
     }
 
     private func columnSortButton(_ title: String, field: FileSortField) -> some View {
@@ -790,36 +820,57 @@ struct FilesWorkspaceView: View {
         .buttonStyle(.plain)
     }
 
-    @ViewBuilder
-    private func bookmarkButton(name: String, path: String) -> some View {
+    private func bookmarkButton(name: String, path: String, icon: String) -> some View {
         let isActive = normalizedCurrentPath == normalizePath(path)
-        if isActive {
-            Button(name) { navigate(to: path) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-        } else {
-            Button(name) { navigate(to: path) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+        return Button {
+            navigate(to: path)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(name)
+                    .font(.system(size: 12, weight: isActive ? .semibold : .medium))
+            }
+            .foregroundStyle(isActive ? LinkTheme.accent : Color.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isActive ? LinkTheme.accent.opacity(0.15) : Color.primary.opacity(0.05))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(isActive ? LinkTheme.accent.opacity(0.28) : Color.clear, lineWidth: 0.75)
+            )
         }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
-    private func fileRow(_ file: RemoteFileItem) -> some View {
+    private func fileRow(_ file: RemoteFileItem, isAlternate: Bool = false) -> some View {
         let isSelected = selectedPaths.contains(file.path)
         HStack(spacing: LS.m) {
-            Button {
-                toggleSelection(for: file.path)
-            } label: {
-                Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+            if !selectedPaths.isEmpty {
+                Button {
+                    toggleSelection(for: file.path)
+                } label: {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 14))
+                        .foregroundStyle(isSelected ? LinkTheme.accent : LinkTheme.textTertiary)
+                }
+                .buttonStyle(.borderless)
+                .frame(width: 18)
+                .accessibilityLabel(isSelected ? "Deselect \(file.name)" : "Select \(file.name)")
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(isSelected ? "Deselect \(file.name)" : "Select \(file.name)")
 
-            Image(systemName: fileSymbolName(for: file))
-                .foregroundStyle(fileSymbolColor(for: file))
-                .frame(width: 20)
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(fileSymbolColor(for: file).opacity(0.14))
+                    .frame(width: 24, height: 24)
+                Image(systemName: fileSymbolName(for: file))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(fileSymbolColor(for: file))
+            }
 
             Button {
                 if file.isDirectory {
@@ -834,6 +885,7 @@ struct FilesWorkspaceView: View {
                 }
             } label: {
                 Text(file.name)
+                    .font(.system(size: 13, weight: file.isDirectory ? .medium : .regular))
                     .foregroundStyle(LinkTheme.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -842,33 +894,48 @@ struct FilesWorkspaceView: View {
             .buttonStyle(.plain)
 
             Text(file.isDirectory ? "—" : formatByteCount(file.sizeBytes))
-                .font(.caption)
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .frame(width: 82, alignment: .trailing)
 
             Text(formatEpochMillis(file.lastModified))
-                .font(.caption)
+                .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-                .frame(width: 138, alignment: .trailing)
+                .frame(width: 150, alignment: .trailing)
 
             Group {
                 if file.isDirectory {
-                    Button("Open") { navigate(to: file.path) }
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(LinkTheme.textTertiary)
+                        .frame(width: 28, height: 28)
                 } else {
-                    Button("Download") {
+                    Button {
                         conn.pullRemoteFileToMac(remotePath: file.path, fileName: file.name, revealInFinder: true)
+                    } label: {
+                        Image(systemName: "arrow.down.to.line")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(LinkTheme.accent)
+                            .frame(width: 28, height: 28)
+                            .background(
+                                Circle().fill(LinkTheme.accent.opacity(0.12))
+                            )
                     }
+                    .buttonStyle(.plain)
+                    .help("Download \(file.name)")
                 }
             }
-            .controlSize(.small)
-            .frame(width: 78, alignment: .trailing)
+            .frame(width: 34, alignment: .trailing)
         }
-        .padding(.horizontal, LS.xs)
-        .padding(.vertical, 5)
-        .background(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: LR.row, style: .continuous))
+        .padding(.horizontal, LS.l)
+        .padding(.vertical, 7)
+        .background(
+            isSelected
+                ? LinkTheme.accent.opacity(0.15)
+                : (isAlternate ? Color.primary.opacity(0.025) : Color.clear)
+        )
         .contentShape(Rectangle())
         .contextMenu {
             if file.isDirectory {
@@ -1345,7 +1412,7 @@ struct PhotosWorkspaceView: View {
                 .disabled(!conn.isConnected)
             }
 
-            VStack(spacing: LS.s) {
+            VStack(spacing: 0) {
                 HStack(spacing: LS.m) {
                     Picker("Media type", selection: $mediaFilter) {
                         ForEach(MediaFilter.allCases) { filter in
@@ -1356,37 +1423,40 @@ struct PhotosWorkspaceView: View {
                     .labelsHidden()
                     .frame(width: 210)
 
-                    HStack(spacing: LS.xs) {
+                    HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
-                            .font(.caption)
-                        TextField("Search photos & videos…", text: $searchText)
+                            .font(.system(size: 11))
+                        TextField("Search…", text: $searchText)
                             .textFieldStyle(.plain)
-                            .font(.callout)
+                            .font(.system(size: 12))
                         if !searchText.isEmpty {
                             Button { searchText = "" } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .foregroundStyle(.secondary)
-                                    .font(.caption)
+                                    .font(.system(size: 11))
                             }
                             .buttonStyle(.borderless)
                             .accessibilityLabel("Clear search")
                         }
                     }
-                    .padding(.horizontal, LS.s)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 8)
+                    .frame(width: 210, height: 28)
                     .background(LinkTheme.surface)
                     .clipShape(RoundedRectangle(cornerRadius: LR.control, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: LR.control, style: .continuous)
-                            .strokeBorder(LinkTheme.hairline.opacity(0.6), lineWidth: 1)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                     )
-                    .frame(minWidth: 160, maxWidth: 260)
 
                     Spacer(minLength: LS.s)
 
                     if !selectedPhotoIds.isEmpty {
-                        Button("Save Selected (\(selectedMediaItems.count))") {
+                        Text("\(selectedMediaItems.count) selected")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Button("Save Selected") {
                             saveSelectedMedia()
                         }
                         .buttonStyle(.borderedProminent)
@@ -1407,8 +1477,6 @@ struct PhotosWorkspaceView: View {
             }
             .padding(.horizontal, LS.xxl)
             .padding(.bottom, LS.m)
-
-            Divider()
 
             if uniqueRemotePhotos.isEmpty {
                 if let error = conn.remotePhotosError, !error.isEmpty {
@@ -1443,13 +1511,30 @@ struct PhotosWorkspaceView: View {
                 }
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 220), spacing: LS.m)], spacing: LS.m) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 148, maximum: 220), spacing: 3)], spacing: 3) {
                         ForEach(filteredMedia) { item in
-                            photoCard(item)
+                            PhotoGridTile(
+                                item: item,
+                                isSelected: selectedPhotoIds.contains(item.id),
+                                selectionMode: !selectedPhotoIds.isEmpty,
+                                isConnected: conn.isConnected,
+                                onOpen: {
+                                    let flags = NSEvent.modifierFlags
+                                    if flags.contains(.command) || flags.contains(.shift) || !selectedPhotoIds.isEmpty {
+                                        togglePhotoSelection(item.id)
+                                    } else {
+                                        previewItem = item
+                                    }
+                                },
+                                onToggleSelect: { togglePhotoSelection(item.id) },
+                                onSave: {
+                                    conn.pullRemoteFileToMac(remotePath: item.path, fileName: item.name, revealInFinder: true)
+                                }
+                            )
                         }
                     }
-                    .padding(.horizontal, LS.xxl)
-                    .padding(.top, LS.l)
+                    .padding(.horizontal, LS.l)
+                    .padding(.top, LS.xs)
 
                     if conn.isConnected {
                         VStack(spacing: LS.xs) {
@@ -1520,96 +1605,6 @@ struct PhotosWorkspaceView: View {
         }
     }
 
-    @ViewBuilder
-    private func photoCard(_ item: RemotePhotoItem) -> some View {
-        let isSelected = selectedPhotoIds.contains(item.id)
-        VStack(alignment: .leading, spacing: LS.s) {
-            ZStack(alignment: .topLeading) {
-                Button {
-                    previewItem = item
-                } label: {
-                    ZStack(alignment: .bottomTrailing) {
-                        CachedPhotoThumbnailView(photo: item)
-                            .frame(height: 150)
-                            .frame(maxWidth: .infinity)
-                            .background(LinkTheme.surfaceAlt)
-                            .clipShape(RoundedRectangle(cornerRadius: LR.row, style: .continuous))
-                        if item.isVideo {
-                            Label("Video", systemImage: "play.fill")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(Color.black.opacity(0.65))
-                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                .padding(6)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .help("Preview \(item.name)")
-
-                Button {
-                    togglePhotoSelection(item.id)
-                } label: {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.white)
-                        .background(
-                            Circle()
-                                .fill(isSelected ? Color.white : Color.black.opacity(0.45))
-                                .padding(2)
-                        )
-                }
-                .buttonStyle(.plain)
-                .padding(6)
-                .accessibilityLabel(isSelected ? "Deselect \(item.name)" : "Select \(item.name)")
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.name)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                HStack(spacing: LS.xs) {
-                    Text(formatEpochMillis(item.dateTaken))
-                        .lineLimit(1)
-                    if item.sizeBytes > 0 {
-                        Text("·")
-                        Text(formatByteCount(item.sizeBytes))
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    }
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                previewItem = item
-            }
-
-            HStack {
-                Text(item.isVideo ? "Video" : "Photo")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Save") {
-                    conn.pullRemoteFileToMac(remotePath: item.path, fileName: item.name, revealInFinder: true)
-                }
-                .controlSize(.small)
-                .disabled(!conn.isConnected)
-            }
-        }
-        .padding(LS.m)
-        .background(LinkTheme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: LR.card, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: LR.card, style: .continuous)
-                .strokeBorder(isSelected ? Color.accentColor : LinkTheme.hairline, lineWidth: isSelected ? 2 : 1)
-        )
-    }
-
     private func togglePhotoSelection(_ id: String) {
         if selectedPhotoIds.contains(id) {
             selectedPhotoIds.remove(id)
@@ -1663,6 +1658,110 @@ struct PhotosWorkspaceView: View {
 
 // MARK: - Cached Thumbnail & Preview Sheet
 
+private struct PhotoGridTile: View {
+    let item: RemotePhotoItem
+    let isSelected: Bool
+    let selectionMode: Bool
+    let isConnected: Bool
+    let onOpen: () -> Void
+    let onToggleSelect: () -> Void
+    let onSave: () -> Void
+
+    @LocalState private var isHovering = false
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .background(LinkTheme.surfaceAlt)
+            .overlay(
+                CachedPhotoThumbnailView(photo: item)
+            )
+            .clipped()
+            .overlay(
+                ZStack {
+                    if isHovering || isSelected {
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.32), Color.clear, Color.black.opacity(0.42)],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                        .allowsHitTesting(false)
+                    }
+
+                    // Top-left selection badge (hidden until hover or selection mode)
+                    if isHovering || isSelected || selectionMode {
+                        VStack {
+                            HStack {
+                                Button(action: onToggleSelect) {
+                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 18, weight: .medium))
+                                        .foregroundStyle(isSelected ? LinkTheme.accent : Color.white)
+                                        .background(
+                                            Circle()
+                                                .fill(isSelected ? Color.white : Color.black.opacity(0.35))
+                                                .padding(2)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .padding(6)
+                                .accessibilityLabel(isSelected ? "Deselect \(item.name)" : "Select \(item.name)")
+                                Spacer()
+                            }
+                            Spacer()
+                        }
+                    }
+
+                    // Bottom bar: compact Save button on hover + Video badge
+                    VStack {
+                        Spacer()
+                        HStack(alignment: .bottom) {
+                            if isHovering && isConnected {
+                                Button(action: onSave) {
+                                    Image(systemName: "arrow.down.to.line")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 26, height: 26)
+                                        .background(Circle().fill(Color.black.opacity(0.6)))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Save \(item.name)")
+                            }
+                            Spacer()
+                            if item.isVideo {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 8, weight: .bold))
+                                    Text("VIDEO")
+                                        .font(.system(size: 9, weight: .bold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.black.opacity(0.6)))
+                            }
+                        }
+                        .padding(6)
+                    }
+                }
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? LinkTheme.accent : Color.clear,
+                        lineWidth: isSelected ? 2.5 : 0
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .onTapGesture(perform: onOpen)
+            .onHover { hovering in
+                withAnimation(.easeOut(duration: 0.12)) {
+                    isHovering = hovering
+                }
+            }
+            .help("\(item.name) · \(formatEpochMillis(item.dateTaken))\(item.sizeBytes > 0 ? " · \(formatByteCount(item.sizeBytes))" : "")")
+    }
+}
+
 private struct CachedPhotoThumbnailView: View {
     let photo: RemotePhotoItem
     var contentMode: ContentMode = .fill
@@ -1685,9 +1784,12 @@ private struct CachedPhotoThumbnailView: View {
         Group {
             if let image = displayedImage {
                 if contentMode == .fill {
-                    Image(nsImage: image)
-                        .resizable()
-                        .scaledToFill()
+                    Color.clear
+                        .overlay(
+                            Image(nsImage: image)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        )
                         .clipped()
                 } else {
                     Image(nsImage: image)

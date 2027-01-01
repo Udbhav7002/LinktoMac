@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.status == 'active';
+      allow update: if isOwner(uid)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.status in ['active', 'deleting'];
+      // Allowed so owners can delete their own account on Firebase Spark ($0) without Cloud Functions.
+      allow delete: if isOwner(uid) || isAdmin();
+
+      match /devices/{deviceId} {
+        allow read, create, update, delete: if isOwner(uid) || isAdmin();
+      }
+
+      match /sessions/{sessionId} {
+        allow read, write, delete: if isOwner(uid);
+      }
+
+      match /stats/{statId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow create: if isOwner(uid)
+          && request.resource.data.uid == uid;
+        allow update: if false;
+        allow delete: if isOwner(uid) || isAdmin();
+      }
+    }
+
+    // In-app reviews, star ratings, and bug reports.
+    match /feedback/{feedbackId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && request.resource.data.message is string
+        && request.resource.data.message.size() <= 2000;
+      allow update: if false;
+      allow delete: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+    }
+
+    // Deprecated unauthenticated lookup collections — blocked by default.
+    match /accounts/{doc=**} { allow read, write: if false; }
+    match /sessions/{doc=**} { allow read, write: if false; }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

@@ -14,11 +14,11 @@
 "onboarding.subtitle" = "Connettiti una sola volta per riunire notifiche, messaggi, file, appunti e controllo dello schermo in uno spazio privato.";
 "onboarding.getStarted" = "Inizia";
 "onboarding.language" = "Lingua";
-"onboarding.privacy" = "Le connessioni restano nella tua rete locale. Nessun account cloud né tracciamento.";
+"onboarding.privacy" = "I file locali viaggiano direttamente tra i tuoi dispositivi. L'accesso è obbligatorio per sincronizzazione, diagnostica e feedback.";
 "onboarding.step1.title" = "Abbinamento semplice";
 "onboarding.step1.body" = "Scansiona un codice QR, usa il Wi-Fi nelle vicinanze o collega un cavo USB.";
-"onboarding.step2.title" = "Hai sempre il controllo";
-"onboarding.step2.body" = "Le connessioni locali non richiedono alcun account. Approva ogni nuovo dispositivo sul Mac.";
+"onboarding.step2.title" = "Account obbligatorio";
+"onboarding.step2.body" = "Accedi una volta per collegare dispositivi, stato di configurazione e statistiche.";
 "onboarding.step3.title" = "Tutto lavora insieme";
 "onboarding.step3.body" = "Trasferisci contenuti e controlla il telefono senza cambiare strumento.";
 
@@ -64,3 +64,5 @@
 "pairing.request.body" = "Accetta solo se hai avviato tu questa connessione. Un dispositivo abbinato può accedere alle funzioni abilitate, tra cui notifiche, file e controllo remoto.";
 "menu.openApp" = "Apri LinkToMac";
 "menu.pairDevice" = "Abbina un dispositivo…";
+"settings.tab.account" = "Account";
+"onboarding.stepOf" = "Passaggio %d di %d";

@@ -368,9 +368,17 @@ struct SettingsView: View {
     @ObservedObject private var hotKey = ClipboardHotKeyManager.shared
     @ObservedObject private var tunnel = PinggyTunnelManager.shared
     @ObservedObject private var loc = LocalizationManager.shared
+    @ObservedObject private var onboarding = OnboardingStore.shared
+    @ObservedObject private var auth = AuthSessionManager.shared
     @LocalState private var pairingTimeoutSeconds = 45.0
     @LocalState private var isRecordingShortcut = false
     @LocalState private var shortcutMonitor: Any? = nil
+    @LocalState private var feedbackRating = 5
+    @LocalState private var feedbackCategory = "review"
+    @LocalState private var feedbackMessage = ""
+    @LocalState private var feedbackStatus = ""
+    @LocalState private var showDeleteConfirm = false
+    @LocalState private var deleteStatus = ""
 
     var body: some View {
         TabView {
@@ -388,6 +396,14 @@ struct SettingsView: View {
                     if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
                         NSWorkspace.shared.open(url)
                     }
+                }
+                TextField("Mac display name", text: Binding(
+                    get: { onboarding.deviceDisplayName },
+                    set: { onboarding.setDeviceName($0) }
+                ))
+                Button("Run setup guide again") {
+                    onboarding.reopen()
+                    DashboardNavigation.shared.openMainWindow(to: .overview)
                 }
                 Divider()
                 Picker(loc.tr("settings.language", fallback: "Language"), selection: $loc.language) {
@@ -484,14 +500,95 @@ struct SettingsView: View {
             .tabItem { Label(loc.tr("settings.tab.notifications", fallback: "Notifications"), systemImage: "bell") }
 
             VStack(alignment: .leading, spacing: LS.l) {
-                RelayStatusRow(tunnel: tunnel)
-                Text("Use the relay only when your phone and Mac are on different networks. Traffic passes through Pinggy while it is enabled.")
+                HStack(spacing: LS.s) {
+                    StatusDot(state: tunnel.isRunning ? .connected : .waiting)
+                    Text(tunnel.isRunning ? "Anywhere access is active" : "Connecting anywhere access…")
+                        .font(.headline)
+                }
+                Text("LinkToMac automatically keeps your signed-in devices connected across home Wi-Fi, USB, and mobile data — no manual relay setup needed.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Button("Open pairing QR") { DashboardNavigation.shared.openMainWindow(to: .pairSetup) }
             }
             .padding(LS.xl)
             .tabItem { Label(loc.tr("settings.tab.remote", fallback: "Remote"), systemImage: "globe") }
+
+            Form {
+                if let user = auth.currentUser {
+                    LabeledContent("Account", value: user.email ?? user.uid)
+                    if let name = user.displayName, !name.isEmpty {
+                        LabeledContent("Name", value: name)
+                    }
+                    HStack {
+                        Button("Sign out") { auth.signOut() }
+                        Spacer()
+                        Button("Delete account", role: .destructive) { showDeleteConfirm = true }
+                    }
+                    if !deleteStatus.isEmpty {
+                        Text(deleteStatus).font(.caption).foregroundStyle(.red)
+                    }
+                } else {
+                    Text("Not signed in. Sign in is required to use LinkToMac.")
+                        .foregroundStyle(.secondary)
+                    Button("Sign in with Google") { auth.signInWithGoogle() }
+                }
+
+                Divider()
+
+                Section("Send review or feedback") {
+                    Picker("Rating", selection: $feedbackRating) {
+                        ForEach(1...5, id: \.self) { star in
+                            Text("\(star) ★").tag(star)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Picker("Category", selection: $feedbackCategory) {
+                        Text("Review").tag("review")
+                        Text("Bug").tag("bug")
+                        Text("Idea").tag("feature")
+                    }
+                    .pickerStyle(.segmented)
+                    TextEditor(text: $feedbackMessage)
+                        .frame(height: 80)
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.25)))
+                    HStack {
+                        if !feedbackStatus.isEmpty {
+                            Text(feedbackStatus).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Submit feedback") {
+                            Task {
+                                let err = await auth.submitFeedback(
+                                    rating: feedbackRating,
+                                    category: feedbackCategory,
+                                    message: feedbackMessage
+                                )
+                                if let err {
+                                    feedbackStatus = err
+                                } else {
+                                    feedbackMessage = ""
+                                    feedbackStatus = "Thanks! Feedback sent."
+                                }
+                            }
+                        }
+                        .disabled(!auth.isSignedIn || feedbackMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .padding(LS.xl)
+            .tabItem { Label(loc.tr("settings.tab.account", fallback: "Account"), systemImage: "person.crop.circle") }
+        }
+        .alert("Delete account?", isPresented: $showDeleteConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete account", role: .destructive) {
+                Task {
+                    if let err = await auth.deleteAccount() {
+                        deleteStatus = err
+                    }
+                }
+            }
+        } message: {
+            Text("This permanently deletes your LinkToMac profile, device record, and sign-in account.")
         }
         .frame(width: 590, height: 460)
         .onAppear {

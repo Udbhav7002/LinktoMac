@@ -3,6 +3,8 @@ import SwiftUI
 struct OverviewWorkflowView: View {
     @ObservedObject private var conn = ConnectionManager.shared
     @ObservedObject private var clip = ClipboardSyncManager.shared
+    @ObservedObject private var auth = AuthSessionManager.shared
+    @ObservedObject private var tunnel = PinggyTunnelManager.shared
     @Binding var selectedSection: DashboardSection
     @LocalState private var isScrubbingMedia = false
     @LocalState private var scrubPositionMs: Double = 0
@@ -10,17 +12,21 @@ struct OverviewWorkflowView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: LS.l) {
-                SectionHeader(
-                    title: conn.isConnected ? "Welcome back" : "Connect your Android",
-                    subtitle: conn.isConnected
-                        ? "\(conn.connectedDeviceName ?? "Your phone") is ready over \(conn.connectionTransport)."
-                        : "Pair your phone to bring its essential features into your Mac workspace."
-                )
-
-                connectionCard
+                headerRow
                     .padding(.horizontal, LS.xxl)
+                    .padding(.top, LS.xl)
+
+                heroDeviceCard
+                    .padding(.horizontal, LS.xxl)
+
+                if !auth.accountDevices.isEmpty {
+                    accountDevicesCard
+                        .padding(.horizontal, LS.xxl)
+                }
+
                 quickActions
                     .padding(.horizontal, LS.xxl)
+
                 HStack(alignment: .top, spacing: LS.l) {
                     mediaCard
                         .frame(maxHeight: .infinity, alignment: .top)
@@ -29,6 +35,7 @@ struct OverviewWorkflowView: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, LS.xxl)
+
                 HStack(alignment: .top, spacing: LS.l) {
                     recentNotificationsCard
                         .frame(maxHeight: .infinity, alignment: .top)
@@ -42,269 +49,348 @@ struct OverviewWorkflowView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(LinkTheme.canvas)
+        .task {
+            await auth.fetchAccountDevices()
+        }
     }
 
-    private var connectionCard: some View {
+    // MARK: - Header
+    private var headerRow: some View {
+        HStack(alignment: .center, spacing: LS.m) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(conn.isConnected ? "Welcome back" : "Connect your Android")
+                    .font(.system(size: 26, weight: .bold))
+                Text(conn.isConnected
+                     ? "\(conn.connectedDeviceName ?? "Your phone") is synced and ready."
+                     : "Pair once with your Google account to unlock everything.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                selectedSection = .pairSetup
+            } label: {
+                Label("Add phone", systemImage: "plus")
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    // MARK: - Hero Device Card
+    private var heroDeviceCard: some View {
         Group {
             if conn.connectedDevices.count >= 2 {
-                VStack(alignment: .leading, spacing: LS.s) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: LS.l)], spacing: LS.l) {
-                        ForEach(conn.connectedDevices) { device in
-                            let isActive = device.id == conn.activeSessionId
-                            MacCard {
-                                HStack(spacing: LS.m) {
-                                    Image(systemName: device.isRinging ? "phone.arrow.down.left.fill" : "iphone.radiowaves.left.and.right")
-                                        .font(.system(size: 24))
-                                        .foregroundStyle(isActive ? LinkTheme.success : Color.accentColor)
-                                        .frame(width: 36, height: 36)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: LS.xs) {
-                                            Text(device.name)
-                                                .font(.headline)
-                                                .lineLimit(1)
-                                            if isActive {
-                                                Text("Active")
-                                                    .font(.caption2.weight(.semibold))
-                                                    .foregroundStyle(Color.white)
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(Capsule().fill(LinkTheme.accent))
-                                            }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: LS.l)], spacing: LS.l) {
+                    ForEach(conn.connectedDevices) { device in
+                        let isActive = device.id == conn.activeSessionId
+                        MacCard(padding: 14) {
+                            HStack(spacing: LS.m) {
+                                TintedIconBadge(
+                                    icon: device.isRinging ? "phone.arrow.down.left.fill" : "iphone",
+                                    color: isActive ? LinkTheme.success : LinkTheme.accent,
+                                    size: 40, iconSize: 18
+                                )
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(device.name).font(.headline).lineLimit(1)
+                                        if isActive {
+                                            HoverPill(icon: "checkmark", text: "Active", tint: LinkTheme.success)
                                         }
-                                        Text("\(device.transport) · \(device.batteryLevel)% battery\(device.isCharging ? " · charging" : "")")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
                                     }
-                                    Spacer(minLength: 0)
-                                    if !isActive {
-                                        Button("Switch") {
-                                            conn.selectActiveDevice(device.id)
-                                        }
+                                    HStack(spacing: 6) {
+                                        HoverPill(icon: device.transport == "USB" ? "cable.connector" : "wifi", text: device.transport)
+                                        HoverPill(icon: device.isCharging ? "battery.100.bolt" : "battery.75", text: "\(device.batteryLevel)%")
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                                if !isActive {
+                                    Button("Switch") { conn.selectActiveDevice(device.id) }
                                         .buttonStyle(.borderedProminent)
                                         .controlSize(.small)
-                                    }
-                                    Button("Disconnect") {
-                                        conn.disconnectDevice(device.id)
-                                    }
+                                }
+                                Button("Disconnect") { conn.disconnectDevice(device.id) }
                                     .buttonStyle(.bordered)
                                     .controlSize(.small)
-                                }
                             }
                         }
                     }
-                    HStack {
-                        Text("\(conn.connectedDevices.count) phones connected simultaneously. Clipboard syncs across all devices.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Add another phone") {
-                            selectedSection = .pairSetup
-                        }
-                        .buttonStyle(.borderless)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(LinkTheme.accent)
-                    }
                 }
             } else {
-                MacCard {
-                    HStack(alignment: .center, spacing: LS.l) {
-                        Image(systemName: conn.isConnected ? "iphone.radiowaves.left.and.right" : "iphone.and.arrow.forward")
-                            .font(.system(size: 28))
-                            .foregroundStyle(conn.isConnected ? LinkTheme.success : Color.accentColor)
-                            .frame(width: 44, height: 44)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: LS.xs) {
-                            Text(conn.isConnected ? (conn.connectedDeviceName ?? "Android device") : "No phone connected")
-                                .font(.title3.weight(.semibold))
-                            Text(conn.isConnected
-                                 ? "\(conn.connectionTransport) · \(conn.batteryLevel)% battery\(conn.isCharging ? " · charging" : "")"
-                                 : "Use QR pairing, nearby Wi-Fi, or USB. Multiple phones can stay connected together.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .center, spacing: LS.l) {
+                    TintedIconBadge(
+                        icon: conn.isConnected ? "iphone.radiowaves.left.and.right" : "iphone.and.arrow.forward",
+                        color: conn.isConnected ? LinkTheme.success : LinkTheme.accent,
+                        size: 48, iconSize: 22
+                    )
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(conn.isConnected ? (conn.connectedDeviceName ?? "Android device") : "No phone connected")
+                            .font(.title3.weight(.semibold))
+                        HStack(spacing: 6) {
+                            if conn.isConnected {
+                                HoverPill(
+                                    icon: conn.connectionTransport == "USB" ? "cable.connector" : (conn.connectionTransport == "Remote Relay" ? "globe" : "wifi"),
+                                    text: conn.connectionTransport,
+                                    tint: LinkTheme.success
+                                )
+                                HoverPill(
+                                    icon: conn.isCharging ? "battery.100.bolt" : "battery.75",
+                                    text: "\(conn.batteryLevel)%\(conn.isCharging ? " · Charging" : "")"
+                                )
+                            }
+                            HoverPill(
+                                icon: tunnel.isRunning ? "checkmark.shield.fill" : "clock",
+                                text: tunnel.isRunning ? "Anywhere ready" : "Linking relay…",
+                                tint: tunnel.isRunning ? LinkTheme.accent : .secondary
+                            )
                         }
-                        Spacer()
-                        Button(conn.isConnected ? "Add phone" : "Pair a device") {
+                    }
+                    Spacer()
+                    if conn.isConnected {
+                        Button {
+                            selectedSection = .mirrorCamera
+                        } label: {
+                            Label("Mirror screen", systemImage: "rectangle.inset.filled.and.person.filled")
+                        }
+                        .buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Pair a device") {
                             selectedSection = .pairSetup
                         }
                         .buttonStyle(.borderedProminent)
                     }
                 }
+                .padding(LS.l)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: LR.card, style: .continuous)
+                            .fill(LinkTheme.surface)
+                        LinearGradient(
+                            colors: [(conn.isConnected ? LinkTheme.success : LinkTheme.accent).opacity(0.11), Color.clear],
+                            startPoint: .leading, endPoint: .center
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: LR.card, style: .continuous))
+                    }
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: LR.card, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 2)
             }
         }
     }
 
-    private var quickActions: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: LS.l)], spacing: LS.l) {
-            quickCard("Messages", "\(conn.smsThreads.count) conversations · \(conn.notifications.count) alerts", "message", .messages)
-            quickCard("Contacts", "\(conn.contacts.count) synced contacts · Dialer", "person.crop.circle", .contacts)
-            quickCard("Files & Photos", "\(max(conn.remotePhotosTotalCount, conn.remotePhotos.count)) photos · Android storage", "folder", .files)
-            quickCard("Mirror & Camera", "Screen control, pop-out, webcam, and mic", "video", .mirrorCamera)
+    // MARK: - Same-Account Devices
+    private var accountDevicesCard: some View {
+        MacCard(padding: 14) {
+            VStack(alignment: .leading, spacing: LS.s) {
+                HStack {
+                    Text("Devices on your account").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button {
+                        Task { await auth.fetchAccountDevices() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise").font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Refresh devices")
+                }
+                ForEach(auth.accountDevices) { dev in
+                    let isLive = conn.connectedDevices.contains { $0.deviceKey == "id:\(dev.id)" }
+                    HStack(spacing: LS.s) {
+                        StatusDot(state: isLive ? .connected : .disconnected)
+                        Text(dev.displayName).font(.callout.weight(.medium))
+                        Text("· \(dev.platform.capitalized)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if isLive {
+                            HoverPill(icon: "checkmark", text: "Connected", tint: LinkTheme.success)
+                        } else {
+                            Button("Pair") { selectedSection = .pairSetup }
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            }
         }
     }
 
-    private func quickCard(_ title: String, _ subtitle: String, _ icon: String, _ section: DashboardSection) -> some View {
+    // MARK: - Compact Quick-Action Tiles
+    private var quickActions: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: LS.m)], spacing: LS.m) {
+            quickCard("Messages", "\(conn.smsThreads.count) threads · \(conn.notifications.count) alerts", "message.fill", LinkTheme.messagesTint, .messages)
+            quickCard("Contacts", "\(conn.contacts.count) contacts", "person.crop.circle.fill", LinkTheme.contactsTint, .contacts)
+            quickCard("Files & Photos", "\(max(conn.remotePhotosTotalCount, conn.remotePhotos.count)) photos", "folder.fill", LinkTheme.filesTint, .files)
+            quickCard("Mirror & Camera", "Screen & webcam", "video.fill", LinkTheme.mirrorTint, .mirrorCamera)
+        }
+    }
+
+    private func quickCard(_ title: String, _ subtitle: String, _ icon: String, _ color: Color, _ section: DashboardSection) -> some View {
         Button {
             selectedSection = section
         } label: {
-            VStack(alignment: .leading, spacing: LS.m) {
-                Image(systemName: icon)
-                    .font(.title2)
-                    .foregroundStyle(Color.accentColor)
-                Text(title).font(.headline).foregroundStyle(.primary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Label("Open", systemImage: "arrow.right")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.accentColor)
+            HStack(spacing: 12) {
+                TintedIconBadge(icon: icon, color: color, size: 38, iconSize: 16)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(LinkTheme.textTertiary)
             }
-            .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
-            .linkCard()
-            .contentShape(RoundedRectangle(cornerRadius: LR.card))
+            .linkCard(padding: 14)
+            .contentShape(RoundedRectangle(cornerRadius: LR.card, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(CardPressStyle())
         .accessibilityHint("Open \(title)")
     }
 
+    // MARK: - Now Playing Media Card
     private var isMediaActive: Bool {
         conn.isConnected && !conn.nowPlayingTitle.isEmpty && conn.nowPlayingTitle != "Nothing Playing"
     }
 
     private var mediaCard: some View {
-        MacCard {
-            VStack(alignment: .leading, spacing: LS.m) {
-                HStack(alignment: .center, spacing: LS.s) {
-                    Label("Media on Android", systemImage: "music.note")
-                        .font(.headline)
-                    Spacer(minLength: LS.s)
-                    Text(!conn.isConnected ? "Offline" : (conn.nowPlayingIsPlaying ? "Playing" : (isMediaActive ? "Paused" : "Idle")))
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(conn.nowPlayingIsPlaying ? Color.accentColor : Color.secondary)
-                        .padding(.horizontal, LS.s)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule()
-                                .fill(conn.nowPlayingIsPlaying ? Color.accentColor.opacity(0.12) : LinkTheme.surfaceAlt)
-                        )
-                }
+        VStack(alignment: .leading, spacing: LS.m) {
+            HStack {
+                Label("Media", systemImage: "music.note")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                HoverPill(
+                    icon: conn.nowPlayingIsPlaying ? "waveform" : "pause.fill",
+                    text: !conn.isConnected ? "Offline" : (conn.nowPlayingIsPlaying ? "Playing" : (isMediaActive ? "Paused" : "Idle")),
+                    tint: conn.nowPlayingIsPlaying ? LinkTheme.accent : .secondary
+                )
+            }
 
-                HStack(alignment: .center, spacing: LS.m) {
+            HStack(spacing: 14) {
+                Group {
                     if let art = conn.nowPlayingArt {
                         Image(nsImage: art)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
-                            .frame(width: 48, height: 48)
-                            .clipShape(RoundedRectangle(cornerRadius: LR.control, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: LR.control, style: .continuous)
-                                    .strokeBorder(LinkTheme.hairline.opacity(0.6), lineWidth: 1)
-                            )
                     } else {
-                        RoundedRectangle(cornerRadius: LR.control, style: .continuous)
-                            .fill(LinkTheme.surfaceAlt)
-                            .frame(width: 48, height: 48)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: LR.control, style: .continuous)
-                                    .strokeBorder(LinkTheme.hairline.opacity(0.6), lineWidth: 1)
-                            )
-                            .overlay(
-                                Image(systemName: isMediaActive ? "music.quarternote.3" : "music.note")
-                                    .font(.title3)
-                                    .foregroundStyle(isMediaActive ? Color.accentColor : Color.secondary)
-                            )
-                            .accessibilityHidden(true)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(conn.nowPlayingTitle)
-                            .font(.callout.weight(.semibold))
-                            .lineLimit(1)
-                        Text(conn.nowPlayingArtist)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                }
-
-                if conn.isConnected && conn.nowPlayingDurationMs > 0 {
-                    VStack(spacing: 2) {
-                        Slider(
-                            value: Binding(
-                                get: { isScrubbingMedia ? scrubPositionMs : min(conn.nowPlayingPositionMs, conn.nowPlayingDurationMs) },
-                                set: { scrubPositionMs = $0 }
-                            ),
-                            in: 0...max(1, conn.nowPlayingDurationMs),
-                            onEditingChanged: { editing in
-                                if editing {
-                                    scrubPositionMs = min(conn.nowPlayingPositionMs, conn.nowPlayingDurationMs)
-                                    isScrubbingMedia = true
-                                } else {
-                                    isScrubbingMedia = false
-                                    conn.seekMedia(toMs: scrubPositionMs)
-                                }
-                            }
-                        )
-                        .controlSize(.small)
-                        HStack {
-                            Text(formatMediaTime(isScrubbingMedia ? scrubPositionMs : conn.nowPlayingPositionMs))
-                            Spacer()
-                            Text(formatMediaTime(conn.nowPlayingDurationMs))
+                        ZStack {
+                            Color.primary.opacity(0.06)
+                            Image(systemName: "music.note")
+                                .font(.title2)
+                                .foregroundStyle(.secondary)
                         }
-                        .font(.caption2.monospacedDigit())
+                    }
+                }
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+                )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(conn.nowPlayingTitle)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(1)
+                    Text(conn.nowPlayingArtist)
+                        .font(.callout)
                         .foregroundStyle(.secondary)
-                    }
-                }
-
-                // Transport + volume controls.
-                HStack(spacing: LS.s) {
-                    HStack(spacing: LS.xs) {
-                        mediaButton("backward.fill", "Previous track") { conn.sendMediaAction("PREV") }
-                        mediaButton(conn.nowPlayingIsPlaying ? "pause.fill" : "play.fill", conn.nowPlayingIsPlaying ? "Pause" : "Play", prominent: true) { conn.sendMediaAction("PLAY_PAUSE") }
-                        mediaButton("forward.fill", "Next track") { conn.sendMediaAction("NEXT") }
-                    }
-
-                    Divider().frame(height: 20)
-
-                    HStack(spacing: LS.xs) {
-                        mediaButton("speaker.minus.fill", "Decrease phone volume by one step") { conn.sendMediaAction("VOL_DOWN") }
-                        mediaButton("speaker.plus.fill", "Increase phone volume by one step") { conn.sendMediaAction("VOL_UP") }
-                    }
-
-                    Spacer(minLength: 0)
-
-                    Text("Vol: 1 step / tap")
-                        .font(.caption2)
-                        .foregroundStyle(LinkTheme.textTertiary)
                         .lineLimit(1)
-                        .help("Each volume press adjusts Android media volume by one step.")
                 }
-                .disabled(!conn.isConnected)
+                Spacer(minLength: 0)
+            }
 
-                Divider()
-
-                HStack(alignment: .center, spacing: LS.s) {
-                    Button {
-                        conn.isRingingPhone ? conn.stopRingingPhone() : conn.ringPhone()
-                    } label: {
-                        Label(
-                            conn.isRingingPhone ? "Stop ringing" : "Ring phone",
-                            systemImage: conn.isRingingPhone ? "bell.slash.fill" : "bell.and.waves.left.and.right.fill"
-                        )
+            if conn.isConnected && conn.nowPlayingDurationMs > 0 {
+                VStack(spacing: 2) {
+                    Slider(
+                        value: Binding(
+                            get: { isScrubbingMedia ? scrubPositionMs : min(conn.nowPlayingPositionMs, conn.nowPlayingDurationMs) },
+                            set: { scrubPositionMs = $0 }
+                        ),
+                        in: 0...max(1, conn.nowPlayingDurationMs),
+                        onEditingChanged: { editing in
+                            if editing {
+                                scrubPositionMs = min(conn.nowPlayingPositionMs, conn.nowPlayingDurationMs)
+                                isScrubbingMedia = true
+                            } else {
+                                isScrubbingMedia = false
+                                conn.seekMedia(toMs: scrubPositionMs)
+                            }
+                        }
+                    )
+                    .controlSize(.small)
+                    HStack {
+                        Text(formatMediaTime(isScrubbingMedia ? scrubPositionMs : conn.nowPlayingPositionMs))
+                        Spacer()
+                        Text(formatMediaTime(conn.nowPlayingDurationMs))
                     }
-                    .buttonStyle(.bordered)
-                    .tint(conn.isRingingPhone ? LinkTheme.danger : nil)
-                    .disabled(!conn.isConnected)
-
-                    Text(conn.isRingingPhone ? "Ringing phone…" : "Play a sound to locate your device")
-                        .font(.caption)
-                        .foregroundStyle(conn.isRingingPhone ? LinkTheme.danger : .secondary)
-                        .lineLimit(1)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
                 }
             }
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 8) {
+                mediaButton("backward.fill", "Previous track") { conn.sendMediaAction("PREV") }
+                mediaButton(conn.nowPlayingIsPlaying ? "pause.fill" : "play.fill", conn.nowPlayingIsPlaying ? "Pause" : "Play", prominent: true) { conn.sendMediaAction("PLAY_PAUSE") }
+                mediaButton("forward.fill", "Next track") { conn.sendMediaAction("NEXT") }
+
+                Divider().frame(height: 18).padding(.horizontal, 4)
+
+                mediaButton("speaker.minus.fill", "Volume down") { conn.sendMediaAction("VOL_DOWN") }
+                mediaButton("speaker.plus.fill", "Volume up") { conn.sendMediaAction("VOL_UP") }
+
+                Spacer(minLength: 0)
+
+                Button {
+                    conn.isRingingPhone ? conn.stopRingingPhone() : conn.ringPhone()
+                } label: {
+                    Label(
+                        conn.isRingingPhone ? "Stop" : "Ring",
+                        systemImage: conn.isRingingPhone ? "bell.slash.fill" : "bell.and.waves.left.and.right.fill"
+                    )
+                    .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(conn.isRingingPhone ? LinkTheme.danger : nil)
+                .help("Ring your phone to locate it")
+            }
+            .disabled(!conn.isConnected)
         }
+        .padding(LS.l)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            ZStack {
+                LinkTheme.surface
+                if let art = conn.nowPlayingArt {
+                    Color.clear
+                        .overlay(
+                            Image(nsImage: art)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .blur(radius: 40)
+                                .opacity(0.24)
+                        )
+                        .clipped()
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: LR.card, style: .continuous))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: LR.card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 2)
     }
 
     private func formatMediaTime(_ ms: Double) -> String {
@@ -315,72 +401,93 @@ struct OverviewWorkflowView: View {
     private func mediaButton(_ icon: String, _ label: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: prominent ? 14 : 13, weight: prominent ? .semibold : .regular))
-                .frame(width: prominent ? 32 : 28, height: 28)
+                .font(.system(size: prominent ? 13 : 12, weight: .semibold))
+                .foregroundStyle(prominent ? Color.white : Color.primary)
+                .frame(width: prominent ? 34 : 28, height: prominent ? 34 : 28)
                 .background(
-                    RoundedRectangle(cornerRadius: LR.control, style: .continuous)
-                        .fill(prominent ? LinkTheme.surfaceAlt : Color.clear)
+                    Circle()
+                        .fill(prominent ? LinkTheme.accent : Color.primary.opacity(0.06))
                 )
-                .overlay(
-                    RoundedRectangle(cornerRadius: LR.control, style: .continuous)
-                        .strokeBorder(prominent ? LinkTheme.hairline.opacity(0.6) : Color.clear, lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: LR.control, style: .continuous))
+                .contentShape(Circle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
         .help(label)
     }
 
+    // MARK: - Clipboard Card
     private var clipboardCard: some View {
         MacCard {
             VStack(alignment: .leading, spacing: LS.m) {
                 HStack {
-                    Label("Clipboard", systemImage: "doc.on.clipboard").font(.headline)
+                    Label("Clipboard", systemImage: "doc.on.clipboard")
+                        .font(.subheadline.weight(.semibold))
                     Spacer()
                     Toggle("Sync", isOn: $clip.isSyncEnabled)
                         .toggleStyle(.switch)
                         .controlSize(.small)
                 }
-                if !clip.isSyncEnabled {
-                    Text("Clipboard sync is off.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                } else if let latest = clip.history.first {
-                    Text(latest.content)
-                        .lineLimit(3)
-                        .textSelection(.enabled)
-                    Text("From \(latest.source) · \(latest.timestamp.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("Copy text on either device and it will appear here.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    if !clip.isSyncEnabled {
+                        Text("Clipboard sync is paused.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else if let latest = clip.history.first {
+                        Text(latest.content)
+                            .font(.system(size: 13, design: latest.isUrl ? .default : .monospaced))
+                            .lineLimit(3)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("From \(latest.source) · \(latest.timestamp.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption2)
+                            .foregroundStyle(LinkTheme.textTertiary)
+                    } else {
+                        Text("Copy anything on either device — it appears here automatically.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                Spacer(minLength: 0)
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(
+                    RoundedRectangle(cornerRadius: LR.control, style: .continuous)
+                        .fill(Color.primary.opacity(0.04))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: LR.control, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                )
+
                 HStack(spacing: LS.s) {
                     Button("Open clipboard") { selectedSection = .clipboard }
                         .buttonStyle(.bordered)
+                        .controlSize(.small)
                     if let latest = clip.history.first, latest.isUrl,
                        let url = URL(string: latest.content.trimmingCharacters(in: .whitespacesAndNewlines)),
                        ClipboardSyncManager.isValidWebURL(latest.content) {
                         Button("Open on Mac") { NSWorkspace.shared.open(url) }
                             .buttonStyle(.bordered)
+                            .controlSize(.small)
                         Button("Open on phone") { clip.handoffURLToAndroid(latest.content) }
                             .buttonStyle(.bordered)
+                            .controlSize(.small)
                             .disabled(!conn.isConnected)
                     }
+                    Spacer()
                 }
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
+    // MARK: - Equal-Height Bottom Row
     private var recentNotificationsCard: some View {
         MacCard {
             VStack(alignment: .leading, spacing: LS.m) {
                 HStack {
-                    Label("Recent notifications", systemImage: "bell").font(.headline)
+                    Label("Recent notifications", systemImage: "bell")
+                        .font(.subheadline.weight(.semibold))
                     Spacer()
                     Button("View all") { selectedSection = .notifications }
                         .buttonStyle(.borderless)
@@ -388,15 +495,23 @@ struct OverviewWorkflowView: View {
                         .foregroundStyle(LinkTheme.accent)
                 }
                 if conn.notifications.isEmpty {
-                    Text("You’re all caught up. New phone alerts will appear here.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, LS.s)
+                    VStack(spacing: 6) {
+                        Image(systemName: "bell.badge.slash")
+                            .font(.title2)
+                            .foregroundStyle(LinkTheme.textTertiary)
+                        Text("You're all caught up")
+                            .font(.callout.weight(.medium))
+                        Text("New phone alerts appear here automatically.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.vertical, 12)
                 } else {
                     ForEach(Array(conn.notifications.prefix(3))) { item in
-                        HStack(alignment: .top, spacing: LS.s) {
-                            AvatarView(name: item.appName, size: 28)
-                            VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .center, spacing: LS.s) {
+                            AvatarView(name: item.appName, size: 30)
+                            VStack(alignment: .leading, spacing: 1) {
                                 Text(item.title)
                                     .font(.callout.weight(.medium))
                                     .lineLimit(1)
@@ -408,8 +523,10 @@ struct OverviewWorkflowView: View {
                             Spacer(minLength: 0)
                         }
                     }
+                    Spacer(minLength: 0)
                 }
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -417,7 +534,16 @@ struct OverviewWorkflowView: View {
         MacCard {
             VStack(alignment: .leading, spacing: LS.m) {
                 HStack {
-                    Label("Recent photos", systemImage: "photo").font(.headline)
+                    Label("Recent photos", systemImage: "photo")
+                        .font(.subheadline.weight(.semibold))
+                    if conn.remotePhotosTotalCount > 0 {
+                        Text("\(conn.remotePhotosTotalCount)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(LinkTheme.textSecondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.primary.opacity(0.07)))
+                    }
                     Spacer()
                     Button("Open gallery") { selectedSection = .photos }
                         .buttonStyle(.borderless)
@@ -426,32 +552,39 @@ struct OverviewWorkflowView: View {
                 }
                 let recent = Array(conn.remotePhotos.prefix(6))
                 if recent.isEmpty {
-                    Text(conn.isConnected ? "Open Photos to load your Android gallery." : "Connect your phone to preview recent photos.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, LS.s)
+                    VStack(spacing: 6) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.title2)
+                            .foregroundStyle(LinkTheme.textTertiary)
+                        Text(conn.isConnected ? "Open Photos to load gallery" : "Connect your phone to preview photos")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.vertical, 12)
                 } else {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: LS.s), count: 6), spacing: LS.s) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 8) {
                         ForEach(recent) { item in
                             Button {
                                 selectedSection = .photos
                             } label: {
                                 OverviewPhotoThumb(id: item.id, base64: item.thumbnailBase64, isVideo: item.isVideo)
-                                    .frame(height: 76)
+                                    .frame(height: 82)
                                     .frame(maxWidth: .infinity)
                                     .background(LinkTheme.surfaceAlt)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                                    )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(CardPressStyle())
                         }
                     }
-                    if conn.remotePhotosTotalCount > conn.remotePhotos.count {
-                        Text("\(conn.remotePhotos.count) of \(conn.remotePhotosTotalCount) loaded")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Spacer(minLength: 0)
                 }
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 }
@@ -461,39 +594,27 @@ private struct OverviewPhotoThumb: View {
     let base64: String?
     let isVideo: Bool
 
-    private var cachedImage: NSImage? {
-        if let hit = photoThumbnailCache.object(forKey: id as NSString) {
-            return hit
-        }
-        guard let base64, !base64.isEmpty,
-              let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
-              let img = NSImage(data: data) else {
-            return nil
-        }
-        photoThumbnailCache.setObject(img, forKey: id as NSString)
-        return img
-    }
-
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            if let img = cachedImage {
+            if let base64, let data = Data(base64Encoded: base64), let img = NSImage(data: data) {
                 Image(nsImage: img)
                     .resizable()
-                    .scaledToFill()
+                    .aspectRatio(contentMode: .fill)
+                    .clipped()
             } else {
-                Image(systemName: isVideo ? "film" : "photo")
-                    .foregroundStyle(.secondary)
+                Color.primary.opacity(0.06)
+                    .overlay(
+                        Image(systemName: isVideo ? "video.fill" : "photo")
+                            .foregroundStyle(LinkTheme.textTertiary)
+                    )
             }
             if isVideo {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 8))
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 14))
                     .foregroundStyle(.white)
-                    .padding(3)
-                    .background(Color.black.opacity(0.6))
-                    .clipShape(Circle())
-                    .padding(3)
+                    .shadow(radius: 2)
+                    .padding(4)
             }
         }
-        .clipped()
     }
 }

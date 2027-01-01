@@ -2,15 +2,24 @@ import SwiftUI
 
 struct ConnectionStatusView: View {
     @ObservedObject private var conn = ConnectionManager.shared
+    @ObservedObject private var auth = AuthSessionManager.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: LS.s) {
+        VStack(alignment: .leading, spacing: 8) {
             if conn.connectedDevices.count >= 2 {
-                HStack(spacing: LS.xs) {
+                HStack(spacing: 6) {
                     StatusDot(state: .connected)
-                    Text("\(conn.connectedDevices.count) phones connected")
+                    Text("\(conn.connectedDevices.count) phones online")
                         .font(.caption.weight(.semibold))
                     Spacer()
+                    Button {
+                        DashboardNavigation.shared.openMainWindow(to: .pairSetup)
+                    } label: {
+                        Image(systemName: "plus.circle.fill")
+                            .foregroundStyle(LinkTheme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Pair another phone")
                 }
                 VStack(spacing: 4) {
                     ForEach(conn.connectedDevices) { device in
@@ -18,92 +27,98 @@ struct ConnectionStatusView: View {
                         Button {
                             conn.selectActiveDevice(device.id)
                         } label: {
-                            HStack(spacing: LS.xs) {
+                            HStack(spacing: 6) {
                                 Image(systemName: device.isRinging ? "phone.arrow.down.left.fill" : "iphone")
-                                    .font(.caption)
-                                    .foregroundStyle(isActive ? Color.white : (device.isRinging ? LinkTheme.success : LinkTheme.accent))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(isActive ? LinkTheme.accent : LinkTheme.textSecondary)
                                     .frame(width: 14)
                                 VStack(alignment: .leading, spacing: 0) {
                                     Text(device.name)
                                         .font(.caption.weight(isActive ? .semibold : .medium))
-                                        .foregroundStyle(isActive ? Color.white : LinkTheme.textPrimary)
+                                        .foregroundStyle(LinkTheme.textPrimary)
                                         .lineLimit(1)
                                     Text("\(device.transport) · \(device.batteryLevel)%")
                                         .font(.caption2)
-                                        .foregroundStyle(isActive ? Color.white.opacity(0.8) : LinkTheme.textSecondary)
+                                        .foregroundStyle(LinkTheme.textSecondary)
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 2)
-                                if device.notificationCount > 0 {
-                                    Text("\(device.notificationCount)")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(isActive ? LinkTheme.accent : LinkTheme.textSecondary)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(isActive ? Color.white : LinkTheme.surface))
-                                }
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
                                 RoundedRectangle(cornerRadius: LR.control, style: .continuous)
-                                    .fill(isActive ? LinkTheme.accent : LinkTheme.surface.opacity(0.6))
+                                    .fill(isActive ? LinkTheme.accent.opacity(0.14) : Color.primary.opacity(0.04))
                             )
                             .contentShape(RoundedRectangle(cornerRadius: LR.control, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
                             if !isActive {
-                                Button("Switch to \(device.name)") {
-                                    conn.selectActiveDevice(device.id)
-                                }
+                                Button("Switch to \(device.name)") { conn.selectActiveDevice(device.id) }
                             }
-                            Button("Disconnect", role: .destructive) {
-                                conn.disconnectDevice(device.id)
-                            }
+                            Button("Disconnect", role: .destructive) { conn.disconnectDevice(device.id) }
                         }
                     }
                 }
-                Button {
-                    DashboardNavigation.shared.openMainWindow(to: .pairSetup)
-                } label: {
-                    Label("Add phone", systemImage: "plus")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
             } else {
-                HStack(spacing: LS.s) {
-                    StatusDot(state: conn.isConnected ? .connected : (conn.isAwaitingReconnect ? .waiting : .disconnected))
-                    Text(conn.isConnected ? "Connected" : (conn.isAwaitingReconnect ? "Waiting to reconnect" : "Not connected"))
-                        .font(.headline)
-                    Spacer()
-                }
-                if conn.isConnected {
-                    Text(conn.connectedDeviceName ?? "Android device")
-                        .font(.subheadline)
-                        .lineLimit(1)
-                    Text("\(conn.connectionTransport) · \(conn.batteryLevel)% battery")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else if let error = conn.serverError {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(LinkTheme.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text(conn.lastSeenDeviceName.map { "Last device: \($0)" } ?? "Pair your Android to get started")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-                HStack(spacing: LS.xs) {
-                    Button(conn.isConnected ? "Add phone" : "Pair a device") {
+                Button {
+                    if !conn.isConnected {
                         DashboardNavigation.shared.openMainWindow(to: .pairSetup)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                } label: {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill((conn.isConnected ? LinkTheme.success : LinkTheme.accent).opacity(0.15))
+                                .frame(width: 30, height: 30)
+                            Image(systemName: conn.isConnected ? "iphone" : "iphone.slash")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(conn.isConnected ? LinkTheme.success : LinkTheme.textSecondary)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 5) {
+                                StatusDot(state: conn.isConnected ? .connected : (conn.isAwaitingReconnect ? .waiting : .disconnected))
+                                Text(conn.isConnected ? (conn.connectedDeviceName ?? "Android") : "No phone")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(LinkTheme.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            Text(conn.isConnected
+                                 ? "\(conn.connectionTransport) · \(conn.batteryLevel)%"
+                                 : (conn.serverError ?? "Click to pair"))
+                                .font(.caption2)
+                                .foregroundStyle(conn.serverError != nil ? LinkTheme.danger : LinkTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(8)
+                    .background(
+                        RoundedRectangle(cornerRadius: LR.row, style: .continuous)
+                            .fill(Color.primary.opacity(0.04))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: LR.row, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                    )
                 }
+                .buttonStyle(.plain)
+            }
+
+            if let email = auth.currentUser?.email, !email.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "person.crop.circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(LinkTheme.textTertiary)
+                    Text(email)
+                        .font(.caption2)
+                        .foregroundStyle(LinkTheme.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(.horizontal, 4)
             }
         }
         .accessibilityElement(children: .contain)

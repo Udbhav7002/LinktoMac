@@ -807,7 +807,7 @@ object ScreenCameraStreamer {
                 "LinkToMacRemote", targetW, targetH, 320,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 inputSurface, null, null
-            )
+            ) ?: throw IllegalStateException("Virtual display unavailable")
         } catch (e: Exception) {
             try { encoder?.stop() } catch (_: Exception) {}
             try { encoder?.release() } catch (_: Exception) {}

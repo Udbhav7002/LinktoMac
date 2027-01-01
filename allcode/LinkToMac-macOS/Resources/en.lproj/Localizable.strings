@@ -14,11 +14,11 @@
 "onboarding.subtitle" = "Connect once to bring notifications, messages, files, clipboard, and screen control into one private workspace.";
 "onboarding.getStarted" = "Get started";
 "onboarding.language" = "Language";
-"onboarding.privacy" = "Connections stay on your local network. No cloud account or tracking.";
+"onboarding.privacy" = "Local media and files travel directly between your devices. Account login is required for device sync, diagnostics, and feedback.";
 "onboarding.step1.title" = "Simple pairing";
 "onboarding.step1.body" = "Scan a QR code, use nearby Wi-Fi, or connect a USB cable.";
-"onboarding.step2.title" = "You stay in control";
-"onboarding.step2.body" = "Local connections need no account. Approve each new device on your Mac.";
+"onboarding.step2.title" = "Required account sync";
+"onboarding.step2.body" = "Sign in once so your devices, onboarding status, and health statistics stay linked.";
 "onboarding.step3.title" = "Everything works together";
 "onboarding.step3.body" = "Move content and control your phone without switching between tools.";
 
@@ -64,3 +64,5 @@
 "pairing.request.body" = "Only accept if you started this connection. A paired device can access the features you enable, including notifications, files, and remote control.";
 "menu.openApp" = "Open LinkToMac";
 "menu.pairDevice" = "Pair a device…";
+"settings.tab.account" = "Account";
+"onboarding.stepOf" = "Step %d of %d";

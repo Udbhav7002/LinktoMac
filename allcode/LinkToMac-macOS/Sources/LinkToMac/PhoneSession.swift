@@ -40,6 +40,8 @@ final class PhoneSession {
     // Trust & lifecycle
     var isReady: Bool = false
     var isPeerTrusted: Bool = false
+    var accountUid: String? = nil
+    var remoteDeviceId: String? = nil
     var hasReceivedAnyData: Bool = false
     var lastReceiveDate: Date = Date()
     var receiveBuffer = Data()
@@ -103,9 +105,6 @@ final class PhoneSession {
         self.deviceKey = "pending:\(id.uuidString)"
         if isLoopback {
             self.connectionTransport = isRelay ? "Remote Relay" : "USB"
-            if !isRelay {
-                self.isPeerTrusted = true
-            }
         } else {
             self.connectionTransport = "Local Wi-Fi"
         }

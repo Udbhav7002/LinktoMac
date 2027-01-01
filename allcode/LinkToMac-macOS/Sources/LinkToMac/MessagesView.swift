@@ -19,6 +19,7 @@ private enum MessagesMode: String, CaseIterable, Identifiable {
 
 struct MessagesWorkspaceView: View {
     @ObservedObject private var conn = ConnectionManager.shared
+    @ObservedObject private var nav = DashboardNavigation.shared
     @LocalState private var mode: MessagesMode = .sms
     @LocalState private var selectedThreadId: String?
     @LocalState private var draft = ""
@@ -68,6 +69,36 @@ struct MessagesWorkspaceView: View {
         .onChange(of: mode) { _ in
             webLoadError = nil
         }
+        .onAppear {
+            consumePendingRecipient()
+        }
+        .onChange(of: nav.pendingMessageRecipient) { _ in
+            consumePendingRecipient()
+        }
+    }
+
+    private func consumePendingRecipient() {
+        guard let address = nav.pendingMessageRecipient?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !address.isEmpty else { return }
+        nav.pendingMessageRecipient = nil
+        mode = .sms
+        let digits = address.filter(\.isNumber)
+        let suffix = digits.count > 10 ? String(digits.suffix(10)) : digits
+        if let existing = conn.smsThreads.first(where: { thread in
+            if thread.address == address { return true }
+            guard suffix.count >= 7 else { return false }
+            let threadDigits = thread.address.filter(\.isNumber)
+            let threadSuffix = threadDigits.count > 10 ? String(threadDigits.suffix(10)) : threadDigits
+            return threadSuffix == suffix
+        }) {
+            selectedThreadId = existing.id
+            composerAddress = nil
+        } else {
+            selectedThreadId = nil
+            composerAddress = address
+        }
+        recipient = ""
+        suppressedRecipient = nil
     }
 
     private var modeBar: some View {

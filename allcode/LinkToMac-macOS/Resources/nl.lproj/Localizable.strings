@@ -14,11 +14,11 @@
 "onboarding.subtitle" = "Verbind eenmalig om meldingen, berichten, bestanden, klembord en schermbediening samen te brengen in één privéwerkruimte.";
 "onboarding.getStarted" = "Aan de slag";
 "onboarding.language" = "Taal";
-"onboarding.privacy" = "Verbindingen blijven binnen je lokale netwerk. Geen cloudaccount of tracking.";
+"onboarding.privacy" = "Lokale bestanden gaan rechtstreeks tussen je apparaten. Inloggen is vereist voor apparaatsynchronisatie, diagnostiek en feedback.";
 "onboarding.step1.title" = "Eenvoudig koppelen";
 "onboarding.step1.body" = "Scan een QR-code, gebruik wifi in de buurt of sluit een usb-kabel aan.";
-"onboarding.step2.title" = "Jij houdt de controle";
-"onboarding.step2.body" = "Voor lokale verbindingen is geen account nodig. Keur elk nieuw apparaat goed op je Mac.";
+"onboarding.step2.title" = "Account vereist";
+"onboarding.step2.body" = "Log één keer in om je apparaten, installatiestatus en statistieken gekoppeld te houden.";
 "onboarding.step3.title" = "Alles werkt samen";
 "onboarding.step3.body" = "Verplaats inhoud en bedien je telefoon zonder tussen apps te schakelen.";
 
@@ -64,3 +64,5 @@
 "pairing.request.body" = "Accepteer alleen als je deze verbinding zelf hebt gestart. Een gekoppeld apparaat heeft toegang tot de functies die je inschakelt, zoals meldingen, bestanden en bediening op afstand.";
 "menu.openApp" = "Open LinkToMac";
 "menu.pairDevice" = "Apparaat koppelen…";
+"settings.tab.account" = "Account";
+"onboarding.stepOf" = "Stap %d van %d";

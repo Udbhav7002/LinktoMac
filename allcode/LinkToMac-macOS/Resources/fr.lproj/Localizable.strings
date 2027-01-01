@@ -14,11 +14,11 @@
 "onboarding.subtitle" = "Connectez-vous une seule fois pour réunir notifications, messages, fichiers, presse-papiers et contrôle de l’écran dans un espace privé.";
 "onboarding.getStarted" = "Commencer";
 "onboarding.language" = "Langue";
-"onboarding.privacy" = "Les connexions restent sur votre réseau local. Sans compte cloud ni suivi.";
+"onboarding.privacy" = "Les fichiers locaux circulent directement entre vos appareils. La connexion est requise pour la synchronisation, les diagnostics et les avis.";
 "onboarding.step1.title" = "Jumelage simple";
 "onboarding.step1.body" = "Scannez un code QR, utilisez le Wi-Fi à proximité ou branchez un câble USB.";
-"onboarding.step2.title" = "Vous gardez le contrôle";
-"onboarding.step2.body" = "Les connexions locales ne nécessitent aucun compte. Approuvez chaque nouvel appareil sur votre Mac.";
+"onboarding.step2.title" = "Compte requis";
+"onboarding.step2.body" = "Connectez-vous une fois pour lier vos appareils, votre progression et les statistiques.";
 "onboarding.step3.title" = "Tout fonctionne ensemble";
 "onboarding.step3.body" = "Transférez du contenu et contrôlez votre téléphone sans changer d’outil.";
 
@@ -64,3 +64,5 @@
 "pairing.request.body" = "Acceptez uniquement si vous avez lancé cette connexion. Un appareil jumelé peut accéder aux fonctionnalités activées, notamment les notifications, les fichiers et le contrôle à distance.";
 "menu.openApp" = "Ouvrir LinkToMac";
 "menu.pairDevice" = "Jumeler un appareil…";
+"settings.tab.account" = "Compte";
+"onboarding.stepOf" = "Étape %d sur %d";

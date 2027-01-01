@@ -100,9 +100,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         LanguageManager.applySavedLanguage(this)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !SettingsIntents.hasPostNotificationsPermission(this)) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1002)
-        }
+        CloudSessionSync.get(this).initialize()
         startForegroundService(Intent(this, LinkConnectionService::class.java))
         cleanupStaleShareCache()
         handleIncomingShareIntent(intent)
@@ -158,17 +156,68 @@ class MainActivity : ComponentActivity() {
         var batteryCharging by remember { mutableStateOf(false) }
         var tokenInput by remember { mutableStateOf(prefs.getString("lastToken", "") ?: "") }
         var permissions by remember { mutableStateOf(SettingsIntents.permissionStates(context)) }
+        var postNotificationsGranted by remember { mutableStateOf(SettingsIntents.hasPostNotificationsPermission(context)) }
         var allFilesGranted by remember { mutableStateOf(FilePhotosBridge.hasAllFilesAccess()) }
-        var accountEmail by remember { mutableStateOf(CloudSessionSync.get(applicationContext).currentUserEmail()) }
+        val cloudSync = remember { CloudSessionSync.get(applicationContext) }
+        var isSignedIn by remember { mutableStateOf(cloudSync.isSignedIn()) }
+        var accountEmail by remember { mutableStateOf(cloudSync.currentUserEmail()) }
+        var accountName by remember { mutableStateOf(cloudSync.currentDisplayName()) }
+        var authBusy by remember { mutableStateOf(false) }
         var googleStatus by remember { mutableStateOf("") }
+        val defaultModelName = remember { "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}" }
+        var deviceName by remember {
+            mutableStateOf(
+                OnboardingStateMachine.sanitizeDeviceName(
+                    prefs.getString("device_display_name", null),
+                    defaultModelName,
+                )
+            )
+        }
+        var onboardingCompleted by remember { mutableStateOf(prefs.getBoolean("has_completed_onboarding", false)) }
+        var onboardingVersion by remember { mutableIntStateOf(prefs.getInt("onboarding_version", 0)) }
+        var onboardingStep by remember {
+            mutableStateOf(OnboardingStep.fromId(prefs.getString("onboarding_step", OnboardingStep.WELCOME.id)))
+        }
+        var onboardingMode by remember { mutableStateOf(OnboardingMode.FIRST_LAUNCH) }
+        var forceOnboarding by remember { mutableStateOf(false) }
         var showConnect by remember { mutableStateOf(false) }
         var showSetup by remember { mutableStateOf(false) }
         var showHelp by remember { mutableStateOf(false) }
-        var journeyAutoFired by remember { mutableStateOf(false) }
+        var showFeedback by remember { mutableStateOf(false) }
+        var feedbackBusy by remember { mutableStateOf(false) }
+        var feedbackError by remember { mutableStateOf("") }
+        var showDeleteAccount by remember { mutableStateOf(false) }
+        var deleteBusy by remember { mutableStateOf(false) }
+        var deleteError by remember { mutableStateOf("") }
         var pollCount by remember { mutableIntStateOf(0) }
         var clipboardItems by remember { mutableStateOf<List<AndroidClipboardItem>>(emptyList()) }
         var actionFeedback by remember { mutableStateOf("") }
         val coroutineScope = rememberCoroutineScope()
+
+        fun persistOnboarding(step: OnboardingStep, completed: Boolean = onboardingCompleted, version: Int = onboardingVersion) {
+            onboardingStep = step
+            onboardingCompleted = completed
+            onboardingVersion = version
+            prefs.edit()
+                .putString("onboarding_step", step.id)
+                .putBoolean("has_completed_onboarding", completed)
+                .putInt("onboarding_version", version)
+                .apply()
+            cloudSync.syncCurrentState(isNewLogin = false)
+        }
+
+        fun saveDeviceName(raw: String) {
+            val sanitized = OnboardingStateMachine.sanitizeDeviceName(raw, defaultModelName)
+            deviceName = raw
+            prefs.edit().putString("device_display_name", sanitized).apply()
+            cloudSync.syncCurrentState(isNewLogin = false)
+        }
+
+        LaunchedEffect(isSignedIn, onboardingCompleted) {
+            if (isSignedIn && onboardingCompleted) {
+                cloudSync.logEvent("app_open", mapOf("flavor" to BuildConfig.FLAVOR_LABEL))
+            }
+        }
 
         fun connect(host: String, port: Int, token: String = tokenInput, name: String = "", mode: String = "") {
             tokenInput = token
@@ -242,6 +291,13 @@ class MainActivity : ComponentActivity() {
             ActivityResultContracts.RequestMultiplePermissions()
         ) {
             permissions = SettingsIntents.permissionStates(context)
+            postNotificationsGranted = SettingsIntents.hasPostNotificationsPermission(context)
+        }
+
+        val postNotifLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) {
+            postNotificationsGranted = SettingsIntents.hasPostNotificationsPermission(context)
         }
 
         val filePickerLauncher = rememberLauncherForActivityResult(
@@ -264,25 +320,79 @@ class MainActivity : ComponentActivity() {
         val googleLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
+            authBusy = false
             try {
                 val account = GoogleSignIn.getSignedInAccountFromIntent(result.data)
                     .getResult(com.google.android.gms.common.api.ApiException::class.java)
                 val idToken = account?.idToken
                 if (idToken == null) {
-                    googleStatus = "Sign-in returned no token. Local connections still work."
+                    googleStatus = "Sign-in returned no token. Please check your connection and try again."
                 } else {
-                    CloudSessionSync.get(applicationContext).signInWithGoogle(
+                    authBusy = true
+                    cloudSync.signInWithGoogle(
                         idToken,
                         onSuccess = {
+                            authBusy = false
                             googleStatus = ""
-                            accountEmail = CloudSessionSync.get(applicationContext).currentUserEmail()
+                            isSignedIn = cloudSync.isSignedIn()
+                            accountEmail = cloudSync.currentUserEmail()
+                            accountName = cloudSync.currentDisplayName()
+                            if (onboardingStep == OnboardingStep.WELCOME || onboardingStep == OnboardingStep.ACCOUNT) {
+                                persistOnboarding(OnboardingStep.DEVICE_NAME, completed = onboardingCompleted, version = onboardingVersion)
+                            }
                         },
-                        onError = { googleStatus = it },
+                        onError = {
+                            authBusy = false
+                            googleStatus = it
+                        },
                     )
                 }
-            } catch (_: Exception) {
-                googleStatus = "Sign-in was cancelled or failed. Local connections still work."
+            } catch (e: com.google.android.gms.common.api.ApiException) {
+                Log.w("MainActivity", "Google sign-in ApiException code=${e.statusCode}: ${e.message}", e)
+                googleStatus = when (e.statusCode) {
+                    10 -> "Sign-in isn't available for this app build yet. Please check your app configuration and try again."
+                    7 -> "No internet connection. Connect to Wi-Fi or mobile data and try again."
+                    12501 -> "Sign-in was cancelled."
+                    12500 -> "Google Play Services sign-in configuration error (12500)."
+                    else -> "Google sign-in failed (code ${e.statusCode}). Please try again."
+                }
+            } catch (e: Exception) {
+                Log.w("MainActivity", "Google sign-in failed: ${e.message}", e)
+                googleStatus = "Sign-in failed: ${e.localizedMessage ?: "Please try again."}"
             }
+        }
+
+        fun launchGoogleSignIn() {
+            googleStatus = ""
+            authBusy = true
+            try {
+                val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                    .requestIdToken(getString(R.string.default_web_client_id))
+                    .requestEmail()
+                    .build()
+                googleLauncher.launch(GoogleSignIn.getClient(this@MainActivity, options).signInIntent)
+            } catch (e: Exception) {
+                authBusy = false
+                Log.w("MainActivity", "Google sign-in launch failed: ${e.message}")
+                googleStatus = "Google services are unavailable on this device."
+            }
+        }
+
+        fun signOutAndReset() {
+            cloudSync.signOut()
+            try {
+                val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                    .requestIdToken(getString(R.string.default_web_client_id))
+                    .requestEmail()
+                    .build()
+                GoogleSignIn.getClient(applicationContext, options).signOut()
+            } catch (_: Exception) {}
+            isSignedIn = false
+            accountEmail = null
+            accountName = null
+            googleStatus = ""
+            onboardingMode = OnboardingMode.FIRST_LAUNCH
+            persistOnboarding(OnboardingStep.ACCOUNT, completed = false, version = OnboardingStep.CURRENT_VERSION)
         }
 
         LaunchedEffect(Unit) {
@@ -296,23 +406,22 @@ class MainActivity : ComponentActivity() {
                 discoveredName = LinkConnectionService.discoveredMacName
                 if (pollCount % 5 == 0 || showSetup) {
                     permissions = SettingsIntents.permissionStates(context)
+                    postNotificationsGranted = SettingsIntents.hasPostNotificationsPermission(context)
                     allFilesGranted = FilePhotosBridge.hasAllFilesAccess()
                     val manager = getSystemService(BATTERY_SERVICE) as BatteryManager
                     val capacity = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                     batteryPct = if (capacity in 1..100) capacity else -1
                     batteryCharging = manager.isCharging
-                    accountEmail = CloudSessionSync.get(applicationContext).currentUserEmail()
+                    isSignedIn = cloudSync.isSignedIn()
+                    accountEmail = cloudSync.currentUserEmail()
+                    accountName = cloudSync.currentDisplayName()
                 }
                 if (connected && pollCount % 2 == 0) {
                     clipboardItems = withContext(Dispatchers.IO) {
                         ClipboardHistoryStore.getItems(applicationContext)
                     }
                 }
-                if (connected && !journeyAutoFired && !prefs.getBoolean("setup_wizard_done", false)) {
-                    journeyAutoFired = true
-                    showSetup = true
-                }
-                if (CloudSessionSync.get(applicationContext).shouldRequestScreenCapture() ||
+                if (cloudSync.shouldRequestScreenCapture() ||
                     ScreenCameraStreamer.pendingLocalProjectionRequest
                 ) {
                     ScreenCameraStreamer.pendingLocalProjectionRequest = false
@@ -323,11 +432,120 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val pendingCount = SettingsIntents.pendingSteps(permissions).size
+        val flavorPermissionOrder = remember { OnboardingStateMachine.permissionOrderForFlavor(BuildConfig.IS_FULL_FLAVOR) }
+        val pendingCount = flavorPermissionOrder.count { permissions[it] != true }
         val busy = statusText.startsWith("Connecting") ||
             statusText.startsWith("Reconnecting") ||
             statusText.startsWith("Waiting") ||
             statusText.startsWith("Cable detected")
+
+        val onboardingSnapshot = OnboardingSnapshot(
+            version = onboardingVersion,
+            completed = onboardingCompleted,
+            step = onboardingStep,
+            loginStatus = if (isSignedIn) LoginStatus.SIGNED_IN else LoginStatus.SIGNED_OUT,
+            deviceDisplayName = deviceName,
+        )
+        val mustShowOnboarding = forceOnboarding ||
+            OnboardingStateMachine.mustShowOnboarding(onboardingSnapshot, isSignedIn)
+
+        if (mustShowOnboarding) {
+            val activeStep = if (!isSignedIn && onboardingStep != OnboardingStep.WELCOME && onboardingStep != OnboardingStep.ACCOUNT) {
+                OnboardingStep.ACCOUNT
+            } else {
+                onboardingStep
+            }
+            OnboardingHost(
+                currentStep = activeStep,
+                mode = onboardingMode,
+                isSignedIn = isSignedIn,
+                accountEmail = accountEmail,
+                accountName = accountName,
+                authBusy = authBusy,
+                authError = googleStatus,
+                deviceName = deviceName,
+                permissions = permissions,
+                postNotificationsGranted = postNotificationsGranted,
+                allFilesGranted = allFilesGranted,
+                connected = connected,
+                connectedMacName = macName.ifBlank { "your Mac" },
+                discoveredHost = discoveredHost,
+                discoveredPort = discoveredPort,
+                discoveredName = discoveredName,
+                onStepChange = { next ->
+                    if (next == OnboardingStep.DEVICE_NAME && !isSignedIn) {
+                        persistOnboarding(OnboardingStep.ACCOUNT)
+                    } else {
+                        persistOnboarding(next)
+                    }
+                },
+                onGoogleSignIn = { launchGoogleSignIn() },
+                onDeviceNameChange = { saveDeviceName(it) },
+                onRequestPostNotifications = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        if (!postNotificationsGranted) {
+                            postNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            try { startActivity(SettingsIntents.appInfoIntent(context)) } catch (_: Exception) {}
+                        }
+                    }
+                },
+                onRequestPermission = { key ->
+                    val runtimePermissions = runtimePermissionsFor(key)
+                    if (permissions[key] != true && runtimePermissions.isNotEmpty()) {
+                        permissionLauncher.launch(runtimePermissions)
+                    } else {
+                        SettingsIntents.launchBest(context, key)
+                    }
+                },
+                onAllFilesAccess = { FilePhotosBridge.openAllFilesAccessSettings(context) },
+                onOpenAppInfo = {
+                    try { startActivity(SettingsIntents.appInfoIntent(context)) } catch (_: Exception) {}
+                },
+                onScanQr = {
+                    val options = ScanOptions().apply {
+                        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                        setPrompt("Scan the QR code shown in LinkToMac on your Mac")
+                        setBeepEnabled(false)
+                        setOrientationLocked(false)
+                        setCaptureActivity(ThemedScanActivity::class.java)
+                    }
+                    qrLauncher.launch(options)
+                },
+                onConnectDiscovered = { host, port, name -> connect(host, port, name = name) },
+                onConnectUsb = { connect("127.0.0.1", 54921) },
+                onConnectManual = { address ->
+                    val endpoint = EndpointParser.sanitize(address)
+                    if (EndpointParser.isValidHost(endpoint.host)) {
+                        connect(endpoint.host, endpoint.port, mode = EndpointParser.classifyMode(endpoint.host))
+                        true
+                    } else false
+                },
+                onRefreshPermissions = {
+                    permissions = SettingsIntents.permissionStates(context)
+                    postNotificationsGranted = SettingsIntents.hasPostNotificationsPermission(context)
+                    allFilesGranted = FilePhotosBridge.hasAllFilesAccess()
+                },
+                onComplete = {
+                    if (isSignedIn) {
+                        forceOnboarding = false
+                        onboardingMode = OnboardingMode.FIRST_LAUNCH
+                        persistOnboarding(
+                            OnboardingStep.COMPLETED,
+                            completed = true,
+                            version = OnboardingStep.CURRENT_VERSION,
+                        )
+                        prefs.edit().putBoolean("setup_wizard_done", true).apply()
+                        cloudSync.logEvent("onboarding_complete", mapOf("flavor" to BuildConfig.FLAVOR_LABEL))
+                    }
+                },
+                onCancelReopen = {
+                    forceOnboarding = false
+                    onboardingMode = OnboardingMode.FIRST_LAUNCH
+                },
+            )
+            return
+        }
 
         Scaffold(
             topBar = {
@@ -427,7 +645,9 @@ class MainActivity : ComponentActivity() {
                     )
                     AppTab.SETTINGS -> SettingsScreen(
                         accountEmail = accountEmail,
+                        deviceName = deviceName,
                         googleStatus = googleStatus,
+                        onDeviceNameChange = { saveDeviceName(it) },
                         onAddressConnect = { address ->
                             val endpoint = EndpointParser.sanitize(address)
                             if (EndpointParser.isValidHost(endpoint.host)) {
@@ -439,29 +659,20 @@ class MainActivity : ComponentActivity() {
                                 true
                             } else false
                         },
-                        onGoogleSignIn = {
-                            try {
-                                val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-                                    .requestIdToken(getString(R.string.default_web_client_id))
-                                    .requestEmail()
-                                    .build()
-                                googleLauncher.launch(GoogleSignIn.getClient(this@MainActivity, options).signInIntent)
-                            } catch (e: Exception) {
-                                Log.w("MainActivity", "Google sign-in launch failed: ${e.message}")
-                                googleStatus = "Google services are unavailable. Local connections still work."
-                            }
+                        onGoogleSignIn = { launchGoogleSignIn() },
+                        onGoogleSignOut = { signOutAndReset() },
+                        onDeleteAccount = {
+                            deleteError = ""
+                            showDeleteAccount = true
                         },
-                        onGoogleSignOut = {
-                            CloudSessionSync.get(applicationContext).signOut()
-                            try {
-                                val options = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-                                    .requestIdToken(getString(R.string.default_web_client_id))
-                                    .requestEmail()
-                                    .build()
-                                GoogleSignIn.getClient(applicationContext, options).signOut()
-                            } catch (_: Exception) {}
-                            accountEmail = null
-                            googleStatus = ""
+                        onFeedback = {
+                            feedbackError = ""
+                            showFeedback = true
+                        },
+                        onRunOnboarding = {
+                            onboardingMode = OnboardingMode.REOPEN
+                            onboardingStep = OnboardingStep.WELCOME
+                            forceOnboarding = true
                         },
                         onHelp = { showHelp = true },
                         onSetup = { showSetup = true },
@@ -542,6 +753,60 @@ class MainActivity : ComponentActivity() {
                     } catch (_: Exception) {
                         try { startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)) } catch (_: Exception) {}
                     }
+                },
+            )
+        }
+
+        if (showFeedback) {
+            FeedbackDialog(
+                busy = feedbackBusy,
+                error = feedbackError,
+                onDismiss = { if (!feedbackBusy) showFeedback = false },
+                onSubmit = { rating, category, message ->
+                    feedbackBusy = true
+                    feedbackError = ""
+                    cloudSync.submitFeedback(
+                        rating = rating,
+                        category = category,
+                        message = message,
+                        onSuccess = {
+                            feedbackBusy = false
+                            showFeedback = false
+                            actionFeedback = "Thanks! Your feedback was sent."
+                        },
+                        onError = {
+                            feedbackBusy = false
+                            feedbackError = it
+                        },
+                    )
+                },
+            )
+        }
+
+        if (showDeleteAccount) {
+            DeleteAccountDialog(
+                busy = deleteBusy,
+                error = deleteError,
+                onDismiss = { if (!deleteBusy) showDeleteAccount = false },
+                onConfirm = {
+                    deleteBusy = true
+                    deleteError = ""
+                    cloudSync.deleteAccount(
+                        onSuccess = {
+                            deleteBusy = false
+                            showDeleteAccount = false
+                            isSignedIn = false
+                            accountEmail = null
+                            accountName = null
+                            onboardingCompleted = false
+                            onboardingStep = OnboardingStep.WELCOME
+                            onboardingMode = OnboardingMode.FIRST_LAUNCH
+                        },
+                        onError = {
+                            deleteBusy = false
+                            deleteError = it
+                        },
+                    )
                 },
             )
         }
@@ -847,8 +1112,8 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun SetupCard(pendingCount: Int, onSetup: () -> Unit) {
-        val total = SettingsIntents.PERMISSION_ORDER.size
-        val complete = total - pendingCount
+        val total = OnboardingStateMachine.permissionOrderForFlavor(BuildConfig.IS_FULL_FLAVOR).size.coerceAtLeast(1)
+        val complete = (total - pendingCount).coerceIn(0, total)
         Card(Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -881,10 +1146,15 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun SettingsScreen(
         accountEmail: String?,
+        deviceName: String,
         googleStatus: String,
+        onDeviceNameChange: (String) -> Unit,
         onAddressConnect: (String) -> Boolean,
         onGoogleSignIn: () -> Unit,
         onGoogleSignOut: () -> Unit,
+        onDeleteAccount: () -> Unit,
+        onFeedback: () -> Unit,
+        onRunOnboarding: () -> Unit,
         onHelp: () -> Unit,
         onSetup: () -> Unit,
     ) {
@@ -977,7 +1247,12 @@ class MainActivity : ComponentActivity() {
                         supportingContent = { Text("Review access for notifications, control, and files") },
                         modifier = Modifier.clickable(onClick = onSetup),
                     )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    ListItem(
+                        headlineContent = { Text("Run setup guide again") },
+                        supportingContent = { Text("Walk through device naming, permissions, and pairing") },
+                        modifier = Modifier.clickable(onClick = onRunOnboarding),
+                    )
+                    if (BuildConfig.ENABLE_ALL_FILES && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         val allFilesGranted = FilePhotosBridge.hasAllFilesAccess()
                         ListItem(
                             headlineContent = { Text("All files access") },
@@ -994,18 +1269,20 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            SectionTitle("Remote access")
+            SectionTitle("Account & feedback")
             Card(Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("Google cloud sync", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Optional. Sign in to discover relay sessions across different networks. Local QR and USB pairing never require an account.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    OutlinedTextField(
+                        value = deviceName,
+                        onValueChange = { if (it.length <= 40) onDeviceNameChange(it) },
+                        label = { Text("Phone name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                    HorizontalDivider()
                     if (accountEmail.isNullOrBlank()) {
                         FilledTonalButton(onClick = onGoogleSignIn, modifier = Modifier.fillMaxWidth()) {
                             Text("Sign in with Google")
@@ -1015,6 +1292,13 @@ class MainActivity : ComponentActivity() {
                         OutlinedButton(onClick = onGoogleSignOut, modifier = Modifier.fillMaxWidth()) {
                             Text("Sign out")
                         }
+                        TextButton(onClick = onDeleteAccount, modifier = Modifier.fillMaxWidth()) {
+                            Text("Delete account", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    HorizontalDivider()
+                    FilledTonalButton(onClick = onFeedback, modifier = Modifier.fillMaxWidth()) {
+                        Text("Rate or send feedback")
                     }
                     if (googleStatus.isNotBlank()) {
                         Text(
@@ -1026,7 +1310,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Text(
-                "LinkToMac 1.63 · Local connections stay between your devices.",
+                "LinkToMac ${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR_LABEL})",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -1102,7 +1386,8 @@ class MainActivity : ComponentActivity() {
         onAllFilesAccess: () -> Unit,
         onAppInfo: () -> Unit,
     ) {
-        val pending = SettingsIntents.pendingSteps(permissions)
+        val flavorOrder = OnboardingStateMachine.permissionOrderForFlavor(BuildConfig.IS_FULL_FLAVOR)
+        val pending = flavorOrder.filter { permissions[it] != true }
         ModalBottomSheet(onDismissRequest = onDismiss) {
             SheetColumn {
                 SheetHeader(
@@ -1112,12 +1397,11 @@ class MainActivity : ComponentActivity() {
                 )
                 LinearProgressIndicator(
                     progress = {
-                        (SettingsIntents.PERMISSION_ORDER.size - pending.size).toFloat() /
-                            SettingsIntents.PERMISSION_ORDER.size
+                        (flavorOrder.size - pending.size).toFloat() / flavorOrder.size.coerceAtLeast(1)
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (Build.VERSION.SDK_INT >= 33) {
+                if (BuildConfig.IS_FULL_FLAVOR && Build.VERSION.SDK_INT >= 33) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = MaterialTheme.shapes.medium,
@@ -1136,14 +1420,14 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                SettingsIntents.PERMISSION_ORDER.forEach { key ->
+                flavorOrder.forEach { key ->
                     PermissionRow(
                         key = key,
                         granted = permissions[key] == true,
                         onClick = { onPermission(key) },
                     )
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (BuildConfig.ENABLE_ALL_FILES && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     OutlinedCard(Modifier.fillMaxWidth()) {
                         ListItem(
                             headlineContent = {
@@ -1491,7 +1775,18 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingShareIntent(intent: Intent?) {
         if (intent == null) return
-        when (intent.action ?: return) {
+        val action = intent.action ?: return
+        if ((action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) &&
+            !CloudSessionSync.get(this).isSignedIn()
+        ) {
+            android.widget.Toast.makeText(
+                this,
+                "Please sign in to LinkToMac first to send items to your Mac.",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+        when (action) {
             Intent.ACTION_SEND -> {
                 val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
                 if (!sharedText.isNullOrBlank()) {

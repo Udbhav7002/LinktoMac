@@ -36,11 +36,58 @@ jobs:
             allcode/LinkToMac-Android/.gradle
           key: gradle-android-app-${{ runner.os }}-${{ hashFiles('allcode/LinkToMac-Android/**/*.gradle*', 'allcode/LinkToMac-Android/**/gradle-wrapper.properties') }}
 
-      - name: Build Companion App APK
+      - name: Decode Release Keystore (required)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "ERROR: Missing required secret $var. Refusing to publish a debug-signed release APK." >&2
+              exit 1
+            fi
+          done
+          mkdir -p "$RUNNER_TEMP/keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/keystore/upload-keystore.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/keystore/upload-keystore.jks" >> "$GITHUB_ENV"
+
+      - name: Build Companion & Full Release APKs
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
           cd allcode/LinkToMac-Android
-          ./gradlew assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/LinkToMac.apk
+          ./gradlew assembleCompanionRelease assembleFullRelease --no-daemon
+          cp app/build/outputs/apk/companion/release/app-companion-release.apk app/build/outputs/apk/companion/release/LinkToMac-companion.apk
+          # Default download is the Play-Protect-safe companion build (no SMS/Call Log/Accessibility/All Files).
+          cp app/build/outputs/apk/companion/release/app-companion-release.apk app/build/outputs/apk/companion/release/LinkToMac.apk
+          cp app/build/outputs/apk/full/release/app-full-release.apk app/build/outputs/apk/full/release/LinkToMac-full.apk
+
+      - name: Verify release APK signatures (never ship debug-signed)
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "ERROR: apksigner not found in ANDROID_HOME/build-tools" >&2
+            exit 1
+          fi
+          for apk in \
+            allcode/LinkToMac-Android/app/build/outputs/apk/companion/release/LinkToMac.apk \
+            allcode/LinkToMac-Android/app/build/outputs/apk/companion/release/LinkToMac-companion.apk \
+            allcode/LinkToMac-Android/app/build/outputs/apk/full/release/LinkToMac-full.apk; do
+            echo "=== Verifying $apk ==="
+            out="$("$APKSIGNER" verify --print-certs "$apk")"
+            echo "$out"
+            if echo "$out" | grep -qi "CN=Android Debug"; then
+              echo "ERROR: $apk is signed with an Android Debug certificate!" >&2
+              exit 1
+            fi
+          done
 
       - name: Cache Gradle (Server JAR)
         uses: actions/cache@v4
@@ -61,17 +108,20 @@ jobs:
         with:
           name: android-release-apk
           path: |
-            allcode/LinkToMac-Android/app/build/outputs/apk/release/LinkToMac.apk
-            allcode/LinkToMac-Android/app/build/outputs/apk/release/app-release.apk
+            allcode/LinkToMac-Android/app/build/outputs/apk/companion/release/LinkToMac.apk
+            allcode/LinkToMac-Android/app/build/outputs/apk/companion/release/LinkToMac-companion.apk
+            allcode/LinkToMac-Android/app/build/outputs/apk/full/release/LinkToMac-full.apk
             android-server/build/libs/server.jar
 
       - name: Upload Release Assets
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          fail_on_unmatched_files: true
           files: |
-            allcode/LinkToMac-Android/app/build/outputs/apk/release/LinkToMac.apk
-            allcode/LinkToMac-Android/app/build/outputs/apk/release/app-release.apk
+            allcode/LinkToMac-Android/app/build/outputs/apk/companion/release/LinkToMac.apk
+            allcode/LinkToMac-Android/app/build/outputs/apk/companion/release/LinkToMac-companion.apk
+            allcode/LinkToMac-Android/app/build/outputs/apk/full/release/LinkToMac-full.apk
             android-server/build/libs/server.jar
           generate_release_notes: true
         env:

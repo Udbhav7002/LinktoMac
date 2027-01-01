@@ -421,13 +421,7 @@ private struct ClipboardShelfCard: View {
                 Button("Save Image…", action: onSaveImage)
                     .controlSize(.small)
                     .disabled(item.imageBase64 == nil && item.filePath == nil)
-                Button("Send to phone", action: onSendToPhone)
-                    .controlSize(.small)
-                    .disabled(!isConnected)
             } else if item.kind == ClipboardItemKind.file {
-                Button("Send to phone", action: onSendToPhone)
-                    .controlSize(.small)
-                    .disabled(!isConnected || fileURLIfExists == nil)
                 Button("Reveal") {
                     if let url = fileURLIfExists { onRevealFile(url) }
                 }
@@ -439,10 +433,6 @@ private struct ClipboardShelfCard: View {
                         .controlSize(.small)
                 }
                 Button("Open on phone", action: onHandoffURL)
-                    .controlSize(.small)
-                    .disabled(!isConnected)
-            } else {
-                Button("Send to phone", action: onSendToPhone)
                     .controlSize(.small)
                     .disabled(!isConnected)
             }

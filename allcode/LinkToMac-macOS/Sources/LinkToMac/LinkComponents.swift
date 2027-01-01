@@ -41,22 +41,79 @@ extension SectionHeader where Actions == EmptyView {
 }
 
 struct MacCard<Content: View>: View {
+    private let padding: CGFloat
     private let content: Content
 
-    init(@ViewBuilder content: () -> Content) {
+    init(padding: CGFloat = LS.l, @ViewBuilder content: () -> Content) {
+        self.padding = padding
         self.content = content()
     }
 
     var body: some View {
         content
-            .padding(LS.l)
+            .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(LinkTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: LR.card, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: LR.card, style: .continuous)
+                    .fill(LinkTheme.surface)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: LR.card, style: .continuous)
-                    .strokeBorder(LinkTheme.hairline.opacity(0.65), lineWidth: 1)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
             )
+            .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 2)
+    }
+}
+
+struct TintedIconBadge: View {
+    let icon: String
+    let color: Color
+    var size: CGFloat = 34
+    var iconSize: CGFloat = 15
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                .fill(color.opacity(0.16))
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                .strokeBorder(color.opacity(0.26), lineWidth: 0.75)
+            Image(systemName: icon)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(color)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+struct HoverPill: View {
+    let icon: String
+    let text: String
+    var tint: Color = .secondary
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .semibold))
+            Text(text)
+                .font(.caption2.weight(.medium))
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(tint == .secondary ? Color.primary.opacity(0.06) : tint.opacity(0.14))
+        )
+    }
+}
+
+struct CardPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .opacity(configuration.isPressed ? 0.92 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
@@ -176,11 +233,14 @@ extension View {
         self
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(LinkTheme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: LR.card, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: LR.card, style: .continuous)
+                    .fill(LinkTheme.surface)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: LR.card, style: .continuous)
-                    .strokeBorder(LinkTheme.hairline.opacity(0.65), lineWidth: 1)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
             )
+            .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 2)
     }
 }

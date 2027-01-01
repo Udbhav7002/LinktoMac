@@ -165,11 +165,23 @@ final class ConnectionManager: ObservableObject {
             self.pairingToken = newToken
         }
 
-        NotificationCenterBridge.shared.requestAuthorization()
         ClipboardSyncManager.shared.onSyncEnabledChanged = { [weak self] enabled in
             self?.sendClipboardSyncState(enabled)
         }
-        startServer()
+        PinggyTunnelManager.shared.onEndpointChanged = { [weak self] host, port, active in
+            guard let self else { return }
+            guard AuthSessionManager.shared.isSignedIn else { return }
+            AuthSessionManager.shared.publishRelaySession(
+                active: active,
+                host: host,
+                port: port,
+                token: self.pairingToken
+            )
+        }
+        if !OnboardingStore.shared.mustShowOnboarding(isSignedIn: AuthSessionManager.shared.isSignedIn) {
+            NotificationCenterBridge.shared.requestAuthorization()
+            startServer()
+        }
         observeMacWake()
         startNetworkChangeMonitoring()
     }
@@ -299,8 +311,51 @@ final class ConnectionManager: ObservableObject {
         h264Decoder.reset()
     }
 
+    private static let declinedCooldownSeconds: TimeInterval = 300
+    private var declinedDeviceCooldowns: [String: Date] = [:]
+
+    var canAcceptConnections: Bool {
+        AuthSessionManager.shared.isSignedIn &&
+            !OnboardingStore.shared.mustShowOnboarding(isSignedIn: AuthSessionManager.shared.isSignedIn)
+    }
+
+    /// True while signed in on Step 5 (pairing) so the user can pair during onboarding
+    /// without opening the listener on Step 1 or Step 2.
+    var canListenForPairing: Bool {
+        AuthSessionManager.shared.isSignedIn &&
+            (OnboardingStore.shared.step == .pairing ||
+             !OnboardingStore.shared.mustShowOnboarding(isSignedIn: true))
+    }
+
     // MARK: - Server & Bonjour mDNS
+    func startServerIfNeeded() {
+        guard canListenForPairing else { return }
+        if listener == nil { startServer() }
+    }
+
+    func stopServer() {
+        serverRetryTimer?.invalidate()
+        serverRetryTimer = nil
+        listener?.cancel()
+        listener = nil
+        PinggyTunnelManager.shared.stopTunnel()
+        pendingPairingQueue.removeAll()
+        incomingPairingRequest = nil
+        let all = Array(sessions.values)
+        for s in all {
+            closeSession(s, markDisconnectedIfEmpty: false)
+        }
+    }
+
+    func clearDeclineCooldowns() {
+        declinedDeviceCooldowns.removeAll()
+    }
+
     func startServer() {
+        guard canListenForPairing else {
+            print("[LinkToMac] Skipping server start until signed in and ready to pair")
+            return
+        }
         listener?.cancel()
         do {
             let tcpOptions = NWProtocolTCP.Options()
@@ -313,7 +368,7 @@ final class ConnectionManager: ObservableObject {
             let nwPort = NWEndpoint.Port(rawValue: listenPort)!
             let newListener = try NWListener(using: params, on: nwPort)
 
-            let hostName = Host.current().localizedName ?? "Mac"
+            let hostName = OnboardingStore.shared.effectiveMacName
             newListener.service = NWListener.Service(
                 name: "LinkToMac-\(hostName)",
                 type: "_linktomac._tcp"
@@ -348,6 +403,10 @@ final class ConnectionManager: ObservableObject {
 
             newListener.start(queue: .main)
             self.listener = newListener
+            // Always keep remote relay running silently so devices stay linked across Wi-Fi & mobile data.
+            if !PinggyTunnelManager.shared.isRunning && !PinggyTunnelManager.shared.isConnecting {
+                PinggyTunnelManager.shared.startTunnel()
+            }
         } catch {
             serverError = "Can't listen on port \(listenPort) — another LinkToMac running?"
             print("[LinkToMac] Failed to start listener: \(error)")
@@ -388,7 +447,9 @@ final class ConnectionManager: ObservableObject {
                     if newIP != self.localIPAddress {
                         print("[LinkToMac] Network changed — IP \(self.localIPAddress) → \(newIP); re-advertising")
                         self.localIPAddress = newIP
-                        self.startServer()
+                        if self.canListenForPairing {
+                            self.startServer()
+                        }
                     }
                 }
             }
@@ -398,6 +459,11 @@ final class ConnectionManager: ObservableObject {
     }
 
     private func acceptConnection(_ connection: NWConnection) {
+        // Hard security gate: ignore all incoming sockets before sign-in / pairing step.
+        guard canListenForPairing else {
+            connection.cancel()
+            return
+        }
         // Guard against unbounded sockets while allowing multiple phones at once.
         if sessions.count >= Self.maxConnectedSessions {
             if let stale = sessions.values.first(where: { !$0.isPeerTrusted && !$0.hasReceivedAnyData }) {
@@ -542,7 +608,30 @@ final class ConnectionManager: ObservableObject {
         return stored > 0 ? stored : 45.0
     }
 
+    private func isOnDeclineCooldown(key: String) -> Bool {
+        if let until = declinedDeviceCooldowns[key] {
+            if Date() < until { return true }
+            declinedDeviceCooldowns.removeValue(forKey: key)
+        }
+        return false
+    }
+
+    private func sendPairDeclined(to session: PhoneSession, reason: String) {
+        guard session.isReady, let data = WireFramer.packJSON(LinkEnvelope(type: "PAIR_DECLINED", payload: [
+            "reason": reason,
+            "macName": OnboardingStore.shared.effectiveMacName
+        ])) else { return }
+        session.connection.send(content: data, completion: .contentProcessed { _ in })
+    }
+
     private func beginPairingRequest(for session: PhoneSession, deviceName: String) {
+        let dedupeKey = session.remoteDeviceId ?? session.endpointHost
+        if incomingPairingRequest.map({ sessions[$0.sessionId]?.remoteDeviceId ?? $0.host }) == dedupeKey {
+            return
+        }
+        if pendingPairingQueue.contains(where: { (sessions[$0.sessionId]?.remoteDeviceId ?? $0.host) == dedupeKey }) {
+            return
+        }
         session.unauthenticatedTimeoutTask?.cancel()
         session.unauthenticatedTimeoutTask = nil
         let request = PairingRequest(
@@ -612,7 +701,14 @@ final class ConnectionManager: ObservableObject {
         guard let request = incomingPairingRequest else { return }
         incomingPairingRequest = nil
         if let session = sessions[request.sessionId] {
-            closeSession(session, markDisconnectedIfEmpty: true)
+            let cooldownKey = session.remoteDeviceId ?? session.endpointHost
+            declinedDeviceCooldowns[cooldownKey] = Date().addingTimeInterval(Self.declinedCooldownSeconds)
+            sendPairDeclined(to: session, reason: "user_declined")
+            Task { @MainActor [weak self, weak session] in
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, let session else { return }
+                self.closeSession(session, markDisconnectedIfEmpty: true)
+            }
         }
         presentNextPairingRequestIfAny()
     }
@@ -883,6 +979,37 @@ final class ConnectionManager: ObservableObject {
         switch env.type {
         case "HELLO", "STATUS_UPDATE":
             if env.type == "HELLO" && !session.isPeerTrusted {
+                let myUid = AuthSessionManager.shared.currentUser?.uid ?? ""
+                let peerUid = env.payload["accountUid"] ?? ""
+                let peerDeviceId = env.payload["deviceId"] ?? ""
+                session.accountUid = peerUid.isEmpty ? nil : peerUid
+                session.remoteDeviceId = peerDeviceId.isEmpty ? nil : peerDeviceId
+
+                // Strict same-account security gate: never prompt or connect devices on another account.
+                guard canListenForPairing, !myUid.isEmpty, !peerUid.isEmpty, peerUid == myUid else {
+                    print("[LinkToMac] Rejected HELLO: account mismatch or not ready (peerUid empty=\(peerUid.isEmpty))")
+                    sendPairDeclined(to: session, reason: myUid.isEmpty ? "not_ready" : "account_mismatch")
+                    let key = peerDeviceId.isEmpty ? session.endpointHost : peerDeviceId
+                    declinedDeviceCooldowns[key] = Date().addingTimeInterval(60)
+                    Task { @MainActor [weak self, weak session] in
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        guard let self, let session else { return }
+                        self.closeSession(session, markDisconnectedIfEmpty: false)
+                    }
+                    return
+                }
+
+                let cooldownKey = peerDeviceId.isEmpty ? session.endpointHost : peerDeviceId
+                if isOnDeclineCooldown(key: cooldownKey) {
+                    sendPairDeclined(to: session, reason: "cooldown")
+                    Task { @MainActor [weak self, weak session] in
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        guard let self, let session else { return }
+                        self.closeSession(session, markDisconnectedIfEmpty: false)
+                    }
+                    return
+                }
+
                 let presented = env.payload["pairToken"] ?? ""
                 if !pairingToken.isEmpty && presented == pairingToken {
                     session.isPeerTrusted = true
@@ -1258,8 +1385,11 @@ final class ConnectionManager: ObservableObject {
     }
 
     private func sendHello(to session: PhoneSession) {
-        let hostName = Host.current().localizedName ?? "Mac"
+        let hostName = OnboardingStore.shared.effectiveMacName
         var payload = ["deviceName": hostName]
+        if let uid = AuthSessionManager.shared.currentUser?.uid, !uid.isEmpty {
+            payload["accountUid"] = uid
+        }
         if session.isPeerTrusted {
             payload["pairToken"] = pairingToken
         }
@@ -1765,8 +1895,10 @@ final class ConnectionManager: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.startServer()
-                self.refreshLocalIPAddress()
+                if self.canListenForPairing {
+                    self.startServer()
+                    self.refreshLocalIPAddress()
+                }
                 ADBBridge.shared.pollUSBDevices()
                 self.scheduleWakeIPRechecks()
             }
@@ -1790,7 +1922,7 @@ final class ConnectionManager: ObservableObject {
             print("[LinkToMac] Local IP \(localIPAddress) → \(newIP); re-advertising")
             localIPAddress = newIP
         }
-        if changed || listener == nil || serverError != nil {
+        if (changed || listener == nil || serverError != nil) && canListenForPairing {
             startServer()
         }
     }

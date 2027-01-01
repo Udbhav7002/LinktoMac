@@ -14,11 +14,11 @@
 "onboarding.subtitle" = "한 번만 연결하면 알림, 메시지, 파일, 클립보드, 화면 제어를 하나의 프라이빗 작업 공간에서 이용할 수 있습니다.";
 "onboarding.getStarted" = "시작하기";
 "onboarding.language" = "언어";
-"onboarding.privacy" = "모든 연결은 로컬 네트워크에 유지됩니다. 클라우드 계정이나 추적은 없습니다.";
+"onboarding.privacy" = "로컬 미디어와 파일은 기기 간 직접 전송됩니다. 기기 동기화, 진단 및 피드백을 위해 로그인이 필요합니다.";
 "onboarding.step1.title" = "간편한 페어링";
 "onboarding.step1.body" = "QR 코드를 스캔하거나 주변 Wi-Fi 또는 USB 케이블로 연결하세요.";
-"onboarding.step2.title" = "직접 제어하는 보안";
-"onboarding.step2.body" = "로컬 연결에는 계정이 필요 없습니다. 새 기기는 Mac에서 직접 승인하세요.";
+"onboarding.step2.title" = "계정 로그인 필수";
+"onboarding.step2.body" = "한 번 로그인하면 기기, 초기 설정 상태 및 상태 통계가 연결됩니다.";
 "onboarding.step3.title" = "자연스럽게 이어지는 작업";
 "onboarding.step3.body" = "도구를 오갈 필요 없이 콘텐츠를 옮기고 휴대전화를 제어하세요.";
 
@@ -64,3 +64,5 @@
 "pairing.request.body" = "직접 시작한 연결인 경우에만 수락하세요. 페어링된 기기는 알림, 파일, 원격 제어 등 허용된 기능에 접근할 수 있습니다.";
 "menu.openApp" = "LinkToMac 열기";
 "menu.pairDevice" = "기기 페어링…";
+"settings.tab.account" = "계정";
+"onboarding.stepOf" = "%d / %d단계";

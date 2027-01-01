@@ -27,6 +27,7 @@ public final class PinggyTunnelManager: ObservableObject {
     @Published public private(set) var publicPort: Int? = nil
     @Published public private(set) var statusMessage: String = "Stopped"
     @Published public private(set) var lastError: String? = nil
+    public var onEndpointChanged: ((_ host: String?, _ port: Int?, _ active: Bool) -> Void)?
 
     // MARK: - Process & Stream State
     private var process: Process?
@@ -246,6 +247,7 @@ public final class PinggyTunnelManager: ObservableObject {
             self.statusMessage = "Relay Active: \(endpoint.host):\(endpoint.port)"
             self.lastError = nil
             print("[PinggyTunnelManager] Tunnel established successfully: \(endpoint.url)")
+            onEndpointChanged?(endpoint.host, endpoint.port, true)
         }
     }
 
@@ -286,6 +288,7 @@ public final class PinggyTunnelManager: ObservableObject {
         isConnecting = false
         publicHost = nil
         publicPort = nil
+        onEndpointChanged?(nil, nil, false)
     }
 
     private func scheduleRetry(seconds: Double = 10.0) {

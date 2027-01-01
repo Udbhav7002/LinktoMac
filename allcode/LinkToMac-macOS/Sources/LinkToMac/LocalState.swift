@@ -23,9 +23,6 @@ public struct LocalState<Value>: DynamicProperty {
     }
 
     public var projectedValue: Binding<Value> {
-        Binding(
-            get: { self.container.value },
-            set: { self.container.value = $0 }
-        )
+        $container.value
     }
 }

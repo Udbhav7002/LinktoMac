@@ -168,6 +168,9 @@ class LinkConnectionService : Service() {
     // 2.4/5GHz radios), silently dropping the second discovery.
     private var resolveInFlight: Boolean = false
     private var pendingResolve: NsdServiceInfo? = null
+    private var pendingConnectHost: String = ""
+    private var pendingConnectPort: Int = ReconnectPlanner.DEFAULT_PORT
+    private var pendingConnectTransport: String = ""
 
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -191,12 +194,14 @@ class LinkConnectionService : Service() {
     }
 
     private fun autoConnectRemembered() {
+        // Never dial a Mac before the user signs into their Google account.
+        if (!CloudSessionSync.get(this).isSignedIn()) return
         val prefs = getSharedPreferences("linktomac", MODE_PRIVATE)
         val savedHost = prefs.getString("lastHost", null)
         val savedPort = prefs.getInt("lastPort", ReconnectPlanner.DEFAULT_PORT)
         val savedToken = prefs.getString("lastToken", "") ?: ""
         val savedMode = prefs.getString("lastMode", "") ?: ""
-        if (!savedHost.isNullOrBlank()) {
+        if (!savedHost.isNullOrBlank() && savedToken.isNotBlank()) {
             connectToMac(savedHost, savedPort, savedToken, savedMode)
         }
     }
@@ -345,20 +350,11 @@ class LinkConnectionService : Service() {
             startForegroundNotification(StatusCatalog.connectedNotifFor(transport))
         }
 
-        // Save last successful host, transport, and mode. Wi-Fi hosts are
-        // ALSO kept separately: a USB session overwrites lastHost with
-        // loopback, and reconnect must still be able to fall back to the
-        // LAN address when the cable goes away.
-        val prefsEditor = getSharedPreferences("linktomac", MODE_PRIVATE).edit()
-            .putString("lastHost", host)
-            .putInt("lastPort", port)
-            .putString("lastToken", token)
-            .putString("lastTransport", transport)
-            .putString("lastMode", if (transport == StatusCatalog.TRANSPORT_INTERNET) "remote" else "local")
-        if (!ReconnectPlanner.isLoopback(host)) {
-            prefsEditor.putString("lastWifiHost", host)
-        }
-        prefsEditor.apply()
+        // Record candidate endpoint in memory ONLY; persist to SharedPreferences
+        // only after the Mac proves the same Google account and authenticates.
+        pendingConnectHost = host
+        pendingConnectPort = port
+        pendingConnectTransport = transport
 
         sendHelloAndStatus(transport, token)
         startStatusHeartbeat(transport, gen)
@@ -444,10 +440,20 @@ class LinkConnectionService : Service() {
         sessionToken = pairToken
         connectedMacName = macName.ifBlank { "Mac" }
         usbRetryNotBeforeMs = 0L
-        getSharedPreferences("linktomac", MODE_PRIVATE).edit()
+        val prefsEditor = getSharedPreferences("linktomac", MODE_PRIVATE).edit()
             .putString("lastToken", pairToken)
             .putString("lastMacName", connectedMacName)
-            .apply()
+        if (pendingConnectHost.isNotBlank()) {
+            prefsEditor
+                .putString("lastHost", pendingConnectHost)
+                .putInt("lastPort", pendingConnectPort)
+                .putString("lastTransport", pendingConnectTransport.ifBlank { activeTransport })
+                .putString("lastMode", if (pendingConnectTransport == StatusCatalog.TRANSPORT_INTERNET) "remote" else "local")
+            if (!ReconnectPlanner.isLoopback(pendingConnectHost)) {
+                prefsEditor.putString("lastWifiHost", pendingConnectHost)
+            }
+        }
+        prefsEditor.apply()
         val pending = synchronized(pendingAuthActions) {
             isMacAuthenticated = true
             drainPendingAuthActionsLocked()
@@ -483,10 +489,14 @@ class LinkConnectionService : Service() {
         val battery = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
         val charging = bm.isCharging
         val model = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+        val customName = getSharedPreferences("linktomac", MODE_PRIVATE)
+            .getString("device_display_name", null)
+        val displayName = OnboardingStateMachine.sanitizeDeviceName(customName, model)
         val (screenW, screenH) = LinkTouchAccessibilityService.getRealScreenSize(this)
         return mapOf(
             "deviceId" to getOrCreateDeviceId(),
-            "deviceName" to model,
+            "accountUid" to (CloudSessionSync.get(this).currentUserUid() ?: ""),
+            "deviceName" to displayName,
             "battery" to battery.toString(),
             "charging" to charging.toString(),
             "transport" to transport,
@@ -576,18 +586,46 @@ class LinkConnectionService : Service() {
         val type = obj.optString("type")
         val payload = obj.optJSONObject("payload") ?: JSONObject()
 
-        // HELLO and PAIR_ACCEPTED are the authentication handshake. No other
-        // command is actionable until this exact Mac proves its pairing token.
-        if (!isMacAuthenticated && type != "HELLO" && type != "PAIR_ACCEPTED") {
+        // HELLO, PAIR_ACCEPTED, and PAIR_DECLINED are the authentication handshake.
+        // No other command is actionable until this exact Mac proves its pairing token.
+        if (!isMacAuthenticated && type != "HELLO" && type != "PAIR_ACCEPTED" && type != "PAIR_DECLINED") {
             Log.w(TAG, "Ignoring '$type' before Mac authentication")
             return
         }
 
         try {
             when (type) {
+                "PAIR_DECLINED" -> {
+                    val reason = payload.optString("reason", "user_declined")
+                    Log.w(TAG, "Mac declined pairing: reason=$reason")
+                    userRequestedDisconnect = true
+                    if (activeTransport == "USB") {
+                        usbRetryNotBeforeMs = SystemClock.elapsedRealtime() + 300_000L
+                    }
+                    val msg = when (reason) {
+                        "account_mismatch" -> "Sign in with the same Google account on your Mac and phone to pair."
+                        "not_ready" -> "Finish signing in on your Mac first, then tap Pair."
+                        "cooldown" -> "Pairing was recently declined on your Mac. Try again in a few minutes."
+                        else -> "Pairing request was declined on your Mac."
+                    }
+                    closeSocket(overrideStatus = msg)
+                }
                 "HELLO" -> {
                     val macName = payload.optString("deviceName", "Mac")
                     val pairToken = payload.optString("pairToken", "")
+                    val macUid = payload.optString("accountUid", "")
+                    val myUid = CloudSessionSync.get(this).currentUserUid() ?: ""
+                    if (myUid.isNotEmpty() && macUid.isNotEmpty() && macUid != myUid) {
+                        Log.w(TAG, "Mac accountUid mismatch — closing and suppressing reconnect")
+                        userRequestedDisconnect = true
+                        if (activeTransport == "USB") {
+                            usbRetryNotBeforeMs = SystemClock.elapsedRealtime() + 300_000L
+                        }
+                        closeSocket(
+                            overrideStatus = "This Mac is signed in to a different Google account."
+                        )
+                        return
+                    }
                     when (SessionAuthentication.hello(sessionToken, pairToken, activeTransport == "USB")) {
                         SessionAuthentication.HelloDecision.ACCEPT -> markMacAuthenticated(macName, pairToken)
                         SessionAuthentication.HelloDecision.REJECT -> {
@@ -1014,7 +1052,9 @@ class LinkConnectionService : Service() {
                 // token, and the advertised service matches our remembered Mac
                 // name — never hijack remote sessions or send a saved token to
                 // an unrelated Mac on the same LAN.
-                if (!isConnectedState && !isConnecting && !userRequestedDisconnect) {
+                if (!isConnectedState && !isConnecting && !userRequestedDisconnect &&
+                    CloudSessionSync.get(this@LinkConnectionService).isSignedIn()
+                ) {
                     val prefs = getSharedPreferences("linktomac", MODE_PRIVATE)
                     val token = prefs.getString("lastToken", "") ?: ""
                     val savedMode = prefs.getString("lastMode", "") ?: ""
@@ -1053,15 +1093,11 @@ class LinkConnectionService : Service() {
      */
     fun resolvePairedMacEndpoint(): Pair<String, Int>? {
         val savedName = getSharedPreferences("linktomac", MODE_PRIVATE).getString("lastMacName", "") ?: ""
+        if (savedName.isBlank()) return null
         synchronized(discoveredMacs) {
-            if (savedName.isNotBlank()) {
-                discoveredMacs.forEach { (serviceName, endpoint) ->
-                    if (serviceName.contains(savedName, ignoreCase = true)) return endpoint
-                }
+            discoveredMacs.forEach { (serviceName, endpoint) ->
+                if (serviceName.contains(savedName, ignoreCase = true)) return endpoint
             }
-            val single = discoveredMacs.entries.singleOrNull()
-            if (single != null) return single.value
-            if (discoveredMacHost.isNotEmpty()) return Pair(discoveredMacHost, discoveredMacPort)
         }
         return null
     }
@@ -1108,7 +1144,7 @@ class LinkConnectionService : Service() {
      * network). Disconnected: skip the remaining backoff and re-dial now.
      */
     private fun kickImmediateReconnect() {
-        if (userRequestedDisconnect) return
+        if (userRequestedDisconnect || !CloudSessionSync.get(this).isSignedIn()) return
         if (isConnectedState) {
             sendRawFrame(
                 WireProtocol.packJson(
@@ -1139,7 +1175,12 @@ class LinkConnectionService : Service() {
             // the live socket into establishSession so no sacrificial probe
             // socket is opened and slammed shut against the Mac listener.
             while (isActive && !userRequestedDisconnect) {
-                if (!isConnectedState && !isConnecting && SystemClock.elapsedRealtime() >= usbRetryNotBeforeMs) {
+                val signedIn = CloudSessionSync.get(this@LinkConnectionService).isSignedIn()
+                val hasSavedToken = !(getSharedPreferences("linktomac", MODE_PRIVATE)
+                    .getString("lastToken", "").isNullOrBlank())
+                if (signedIn && hasSavedToken && !isConnectedState && !isConnecting &&
+                    SystemClock.elapsedRealtime() >= usbRetryNotBeforeMs
+                ) {
                     val usbSocket = try {
                         Socket().apply {
                             tcpNoDelay = true
@@ -1234,7 +1275,7 @@ class LinkConnectionService : Service() {
      * moment the user explicitly disconnects or another path connects.
      */
     private fun scheduleReconnect(initialDelayMs: Long = ReconnectPlanner.INITIAL_BACKOFF_MS) {
-        if (reconnectJob?.isActive == true || userRequestedDisconnect) return
+        if (reconnectJob?.isActive == true || userRequestedDisconnect || !CloudSessionSync.get(this).isSignedIn()) return
         reconnectJob = serviceScope.launch {
             // An immediate kick (network change) starts with zero wait but must
             // still enter the exponential ladder after its first failed dial —

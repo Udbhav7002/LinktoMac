@@ -49,7 +49,8 @@ struct MainDashboardView: View {
     @ObservedObject private var conn = ConnectionManager.shared
     @ObservedObject private var nav = DashboardNavigation.shared
     @ObservedObject private var loc = LocalizationManager.shared
-    @LocalState private var hasCompletedOnboarding = UserDefaults.standard.bool(forKey: "LinkToMac.OnboardingCompleted")
+    @ObservedObject private var onboarding = OnboardingStore.shared
+    @ObservedObject private var auth = AuthSessionManager.shared
     @LocalState private var showSidebar = true
     @LocalState private var showCall = false
     @LocalState private var showAndroidApps = false
@@ -57,14 +58,17 @@ struct MainDashboardView: View {
 
     var body: some View {
         Group {
-            if hasCompletedOnboarding {
-                dashboard
+            if onboarding.mustShowOnboarding(isSignedIn: auth.isSignedIn) {
+                OnboardingView()
             } else {
-                OnboardingView { hasCompletedOnboarding = true }
+                dashboard
             }
         }
         .background(WindowChromeStabilizer())
-        .sheet(item: $conn.incomingPairingRequest) { _ in
+        .sheet(item: Binding(
+            get: { conn.canListenForPairing ? conn.incomingPairingRequest : nil },
+            set: { conn.incomingPairingRequest = $0 }
+        )) { _ in
             PairingRequestHUDView()
                 .interactiveDismissDisabled()
         }
@@ -92,11 +96,6 @@ struct MainDashboardView: View {
         .onChange(of: conn.callState.isActive) { active in
             showCall = active
         }
-        .onChange(of: hasCompletedOnboarding) { completed in
-            if completed {
-                UserDefaults.standard.set(true, forKey: "LinkToMac.OnboardingCompleted")
-            }
-        }
     }
 
     private var dashboard: some View {
@@ -104,12 +103,24 @@ struct MainDashboardView: View {
             if showSidebar {
                 VStack(spacing: 0) {
                     ScrollView {
-                        VStack(spacing: 2) {
-                            ForEach(DashboardSection.allCases) { section in
-                                sidebarRow(section)
-                            }
+                        VStack(alignment: .leading, spacing: 2) {
+                            sidebarRow(.overview)
+
+                            sidebarGroupHeader("COMMUNICATE")
+                            sidebarRow(.messages)
+                            sidebarRow(.contacts)
+                            sidebarRow(.notifications)
+
+                            sidebarGroupHeader("WORKSPACE")
+                            sidebarRow(.files)
+                            sidebarRow(.photos)
+                            sidebarRow(.clipboard)
+                            sidebarRow(.mirrorCamera)
+
+                            sidebarGroupHeader("DEVICES")
+                            sidebarRow(.pairSetup)
                         }
-                        .padding(.horizontal, LS.s)
+                        .padding(.horizontal, 10)
                         .padding(.top, LS.m)
                         .padding(.bottom, LS.s)
                     }
@@ -118,10 +129,10 @@ struct MainDashboardView: View {
                     Divider()
 
                     ConnectionStatusView()
-                        .padding(LS.m)
+                        .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(width: 228)
+                .frame(width: 222)
                 .background(LinkTheme.surfaceAlt)
 
                 Divider()
@@ -185,40 +196,54 @@ struct MainDashboardView: View {
         }
     }
 
+    private func sidebarGroupHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 10, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(LinkTheme.textTertiary)
+            .padding(.horizontal, 10)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
+    }
+
     private func sidebarRow(_ section: DashboardSection) -> some View {
         let isSelected = nav.section == section
         let badgeCount = section == .notifications ? conn.notifications.count : 0
         return Button {
             nav.section = section
         } label: {
-            HStack(spacing: LS.s) {
+            HStack(spacing: 9) {
                 Image(systemName: section.icon)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isSelected ? Color.white : LinkTheme.accent)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? LinkTheme.accent : LinkTheme.textSecondary)
                     .frame(width: 18)
                 Text(section.localizedTitle)
-                    .font(.body)
-                    .foregroundStyle(isSelected ? Color.white : LinkTheme.textPrimary)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? LinkTheme.textPrimary : LinkTheme.textPrimary.opacity(0.86))
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if badgeCount > 0 {
                     Text("\(badgeCount)")
-                        .font(.caption2.weight(.semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(isSelected ? LinkTheme.accent : LinkTheme.textSecondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(
                             Capsule()
-                                .fill(isSelected ? Color.white : LinkTheme.surface)
+                                .fill(isSelected ? LinkTheme.accent.opacity(0.18) : Color.primary.opacity(0.08))
                         )
                 }
             }
-            .padding(.horizontal, LS.s)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: LR.row, style: .continuous)
-                    .fill(isSelected ? LinkTheme.accent : Color.clear)
+                    .fill(isSelected ? LinkTheme.accent.opacity(0.14) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: LR.row, style: .continuous)
+                    .strokeBorder(isSelected ? LinkTheme.accent.opacity(0.22) : Color.clear, lineWidth: 0.75)
             )
             .contentShape(RoundedRectangle(cornerRadius: LR.row, style: .continuous))
         }
